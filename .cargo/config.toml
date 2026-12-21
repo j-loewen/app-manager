@@ -1,0 +1,4 @@
+# Link the C runtime statically, so app-manager.exe runs on PCs without the
+# Visual C++ Redistributable (vcruntime140.dll).
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

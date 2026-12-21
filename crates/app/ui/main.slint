@@ -17,7 +17,7 @@ component Header inherits HorizontalLayout {
     VerticalLayout {
         alignment: center;
         Image {
-            source: Icons.app;
+            source: @image-url("app-icon.svg");
             width: 28px;
             height: 28px;
         }
@@ -279,7 +279,7 @@ component ContentArea inherits Rectangle {
 
 export component MainWindow inherits Window {
     title: "App Manager";
-    icon: Icons.app;
+    icon: @image-url("app-icon.svg");
     preferred-width: 1240px;
     preferred-height: 780px;
     min-width: 960px;

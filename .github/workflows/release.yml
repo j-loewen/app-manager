@@ -1,15 +1,33 @@
 name: Release
 
-# Pushing a tag such as v0.2.0 builds app-manager.exe and publishes it with a
-# SHA256SUMS file as a GitHub release. Tags with a suffix (v0.2.0-rc.1) become
-# prereleases. Running the workflow by hand only builds, as a dry run.
+# Pushing a tag such as v0.2.0 builds the Windows packages and publishes them
+# as a GitHub release:
+#   app-manager-<version>-windows-x64.zip   portable
+#   app-manager-<version>-setup.exe         installer
+#   app-manager-<version>-x64.msix          MSIX, signed with the self-signed certificate
+#   app-manager.cer                         that certificate, to trust once before installing the MSIX
+#   SHA256SUMS
+# Tags with a suffix (v0.2.0-rc.1) become prereleases. Running the workflow by
+# hand, or a pull request that changes packaging, only builds (a dry run).
+#
+# Secrets: MSIX_CERT_PFX_BASE64 (the .pfx, base64) and MSIX_CERT_PASSWORD.
 on:
   push:
     tags: ['v*']
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - 'packaging/**'
+      - 'crates/app/build.rs'
+      - '.cargo/**'
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -23,7 +41,7 @@ jobs:
       contents: write
     defaults:
       run:
-        shell: bash
+        shell: pwsh
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -31,13 +49,13 @@ jobs:
       - name: Check tag matches the crate version
         id: version
         run: |
-          version=$(cargo metadata --no-deps --format-version 1 --locked \
-            | jq -r '.packages[] | select(.name == "app-manager") | .version')
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match the crate version $version (expected v$version)"
+          $meta = cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json
+          $version = ($meta.packages | Where-Object name -eq 'app-manager').version
+          "version=$version" >> $env:GITHUB_OUTPUT
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            Write-Output "::error::Tag $env:GITHUB_REF_NAME does not match the crate version $version (expected v$version)"
             exit 1
-          fi
+          }
 
       - name: Tests
         run: cargo test --workspace --locked
@@ -45,13 +63,30 @@ jobs:
       - name: Release build
         run: cargo build --release --locked -p app-manager
 
-      - name: Package
+      - name: Install Inno Setup
         run: |
-          mkdir dist
-          cp target/release/app-manager.exe dist/
-          cd dist && sha256sum app-manager.exe > SHA256SUMS && cat SHA256SUMS
+          $iscc = @(Get-Item "${env:ProgramFiles(x86)}\Inno Setup *\ISCC.exe", "$env:ProgramFiles\Inno Setup *\ISCC.exe" -ErrorAction SilentlyContinue)
+          if ($iscc) { Write-Output "Found $($iscc[0].FullName)" }
+          else { choco install innosetup -y --no-progress; if ($LASTEXITCODE) { exit $LASTEXITCODE } }
 
-      - name: Upload build (dry run)
+      - name: Package
+        env:
+          MSIX_CERT_PFX_BASE64: ${{ secrets.MSIX_CERT_PFX_BASE64 }}
+          MSIX_CERT_PASSWORD: ${{ secrets.MSIX_CERT_PASSWORD }}
+        run: |
+          $sign = @{}
+          if ($env:MSIX_CERT_PFX_BASE64) {
+            $pfx = Join-Path $env:RUNNER_TEMP 'msix-cert.pfx'
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:MSIX_CERT_PFX_BASE64))
+            $sign.CertPfx = $pfx
+          } elseif ($env:GITHUB_REF_TYPE -eq 'tag') {
+            Write-Output '::error::Secret MSIX_CERT_PFX_BASE64 is missing; a release needs a signed MSIX'
+            exit 1
+          }
+          try { ./packaging/windows/package.ps1 -Version '${{ steps.version.outputs.version }}' @sign }
+          finally { if ($sign.CertPfx) { Remove-Item $sign.CertPfx -Force } }
+
+      - name: Upload packages (dry run)
         if: github.ref_type != 'tag'
         uses: actions/upload-artifact@v7
         with:
@@ -64,6 +99,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          flags=(--verify-tag --generate-notes --title "App Manager $GITHUB_REF_NAME")
-          [[ "$GITHUB_REF_NAME" == *-* ]] && flags+=(--prerelease)
-          gh release create "$GITHUB_REF_NAME" "${flags[@]}" dist/app-manager.exe dist/SHA256SUMS
+          $flags = @('--verify-tag', '--generate-notes', '--title', "App Manager $env:GITHUB_REF_NAME")
+          if ($env:GITHUB_REF_NAME -like '*-*') { $flags += '--prerelease' }
+          gh release create $env:GITHUB_REF_NAME @flags (Get-ChildItem dist -File).FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
