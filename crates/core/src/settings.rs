@@ -70,6 +70,8 @@ pub struct Settings {
     pub notifications: bool,
     /// The "still running in the tray" toast was shown once.
     pub tray_hint_shown: bool,
+    /// Look for new versions of App Manager itself.
+    pub self_update_check: bool,
 }
 
 impl Default for Settings {
@@ -93,6 +95,7 @@ impl Default for Settings {
             close_to_tray: true,
             notifications: true,
             tray_hint_shown: false,
+            self_update_check: true,
         }
     }
 }

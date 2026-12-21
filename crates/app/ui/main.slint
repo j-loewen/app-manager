@@ -1,11 +1,11 @@
 import { Button, LineEdit, CheckBox, Spinner, Palette } from "std-widgets.slint";
-import { AppItem, AppState, ConfirmState, EditState, HistoryItem, Icons, RunningState, SettingsState, Theme } from "globals.slint";
+import { AppItem, AppState, ConfirmState, EditState, HistoryItem, Icons, RunningState, SelfUpdateState, SettingsState, Theme } from "globals.slint";
 import { IconButton, MenuRow, NavButton, Panel } from "controls.slint";
 import { AppGrid, AppList, EmptyState } from "apps.slint";
 import { ConfirmDialog, EditDialog, RunningDialog } from "dialogs.slint";
 import { HistoryPage, SettingsPage } from "pages.slint";
 
-export { AppState, EditState, SettingsState, ConfirmState, RunningState, AppItem, HistoryItem }
+export { AppState, EditState, SettingsState, ConfirmState, RunningState, SelfUpdateState, AppItem, HistoryItem }
 
 component Header inherits HorizontalLayout {
     padding-left: 16px;
@@ -126,6 +126,13 @@ component Sidebar inherits Rectangle {
 
         Rectangle { vertical-stretch: 1; }
 
+        if SelfUpdateState.available != "": NavButton {
+            icon: Icons.download;
+            label: "App Manager " + SelfUpdateState.available;
+            badge: 1;
+            highlight-badge: true;
+            clicked => { AppState.page = "settings"; root.navigate(); }
+        }
         NavButton {
             icon: Icons.history;
             label: "History";

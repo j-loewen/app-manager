@@ -1,6 +1,6 @@
 //! Downloading and installing GitHub release assets.
 
-mod zip_install;
+pub(crate) mod zip_install;
 
 use crate::process::{self, ps_quote, split_args};
 use am_core::InstallMethod;

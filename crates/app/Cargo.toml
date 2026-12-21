@@ -32,5 +32,5 @@ winresource = "0.1"
 raw-window-handle = "0.6"
 tauri-winrt-notification = "0.8.1"
 tray-icon = "0.28.0"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 winreg.workspace = true

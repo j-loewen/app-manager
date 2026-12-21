@@ -195,6 +195,7 @@ export global SettingsState {
     in-out property <bool> close-to-tray: true;
     in-out property <bool> autostart;
     in-out property <bool> notifications: true;
+    in-out property <bool> self-update-check: true;
     in property <string> data-folder;
     in property <string> version;
 
@@ -204,6 +205,23 @@ export global SettingsState {
     callback open-data-folder();
     callback clear-history();
     callback autostart-toggled(bool);
+}
+
+/// Updates of App Manager itself.
+export global SelfUpdateState {
+    in property <string> current;
+    /// How this copy was installed, e.g. "installed for this user".
+    in property <string> channel;
+    /// The newer version; empty when there is none.
+    in property <string> available;
+    /// The newer version can be installed from here.
+    in property <bool> can-install;
+    in property <bool> busy;
+    in property <string> status;
+    in property <bool> status-error;
+    callback check();
+    callback install();
+    callback open-notes();
 }
 
 export global ConfirmState {

@@ -70,9 +70,20 @@ Icons are extracted once at 64 px and cached as PNG files in `%LOCALAPPDATA%\App
 - While the window is hidden or minimized, a toast announces new updates (each version once) and the results of automatic updates. Clicking it opens the Updates page.
 - Only one App Manager runs per user: starting it again shows the running one. `app-manager.exe --quit` asks the running one to exit; the installer uses it before an upgrade and on uninstall.
 
+## Updating App Manager
+
+App Manager looks for new versions of itself 20 seconds after it starts and then twice a day; you can turn this off in Settings → App Manager. A new version shows up in the sidebar and in Settings, and as a notification while the window is away. Every download is checked against the release's `SHA256SUMS`. How it updates depends on how it was installed:
+
+| Installed with | Update |
+|---|---|
+| Installer | The new `setup.exe` runs silently (`/RELAUNCH=1`) and starts App Manager again. Installs for all users ask for administrator approval. |
+| ZIP | The running `app-manager.exe` is renamed to `app-manager.exe.old`, the new files are copied in, and the new version starts; the `.old` file is deleted on its next start. Needs a folder App Manager can write to. |
+| MSIX | App Installer opens with the new package. |
+| Built from source | Only tells you about the new version. |
+
 ## Status
 
-Phase 1 (shell, themes, views) and phase 2 (WinGet, registry, GitHub, overrides, manual and automatic updates, history) are implemented, and so is phase 3 (Scoop, Chocolatey, cargo, npm, pip). Phase 5 has started: the tray, autostart, notifications and app icons are in; self-update follows. Linux sources are phase 4. Windows packages (ZIP, installer, MSIX) are built on every release.
+Phase 1 (shell, themes, views) and phase 2 (WinGet, registry, GitHub, overrides, manual and automatic updates, history) are implemented, and so is phase 3 (Scoop, Chocolatey, cargo, npm, pip). Phase 5 (tray, autostart, notifications, app icons, self-update) is implemented too. Linux sources are phase 4. Windows packages (ZIP, installer, MSIX) are built on every release.
 
 ## Install
 

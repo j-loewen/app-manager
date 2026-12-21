@@ -79,6 +79,8 @@ Filename: "{app}\app-manager.exe"; Parameters: "--quit"; Flags: runhidden waitun
 
 [Run]
 Filename: "{app}\app-manager.exe"; Description: "{cm:LaunchProgram,App Manager}"; Flags: nowait postinstall skipifsilent
+; App Manager's self-update runs Setup silently with /RELAUNCH=1: start it again.
+Filename: "{app}\app-manager.exe"; Flags: nowait runasoriginaluser; Check: ShouldRelaunch
 
 ; Settings, database and corrections in %LOCALAPPDATA%\AppManager are kept on
 ; uninstall, so a reinstall picks them up again.
@@ -96,4 +98,9 @@ begin
   if FileExists(Exe) and FileExists(ExpandConstant('{localappdata}\AppManager\data\instance')) then
     Exec(Exe, '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Result := '';
+end;
+
+function ShouldRelaunch: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:RELAUNCH|0}') = '1');
 end;
