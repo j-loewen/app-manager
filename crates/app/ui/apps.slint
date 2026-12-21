@@ -335,7 +335,7 @@ export component AppGrid inherits ScrollView {
     property <length> pad: 14px;
     property <length> gap: 10px;
     property <length> min-w: size == 0 ? 230px : size == 1 ? 200px : 128px;
-    property <length> cell-h: size == 0 ? 176px : size == 1 ? 112px : 104px;
+    property <length> cell-h: size == 0 ? 196px : size == 1 ? 124px : 116px;
     property <int> cols: max(1, floor((self.visible-width - 2 * pad + gap) / (min-w + gap)));
     property <length> cell-w: (self.visible-width - 2 * pad - (cols - 1) * gap) / cols;
 
