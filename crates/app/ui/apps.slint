@@ -1,0 +1,420 @@
+import { Button, ListView, ScrollView, Spinner, Palette } from "std-widgets.slint";
+import { AppItem, AppState, Icons, Theme } from "globals.slint";
+import { Avatar, Chip, IconButton } from "controls.slint";
+
+/// Thin progress bar; a negative value shows an indeterminate state.
+component ProgressLine inherits Rectangle {
+    in property <float> value;
+    height: 3px;
+    border-radius: 1.5px;
+    background: Theme.hover;
+    clip: true;
+    Rectangle {
+        x: value < 0 ? (parent.width * (mod(animation-tick() / 1ms, 1400) / 1400 * 1.4 - 0.4)) : 0;
+        width: value < 0 ? parent.width * 0.4 : parent.width * clamp(value, 0, 1);
+        border-radius: 1.5px;
+        background: Theme.accent;
+    }
+}
+
+component VersionText inherits HorizontalLayout {
+    in property <AppItem> app;
+    in property <length> font-size: 12px;
+    spacing: 6px;
+    alignment: start;
+    Text {
+        text: app.installed == "" ? "–" : app.installed;
+        color: Theme.text-secondary;
+        font-size: root.font-size;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+    if app.has-update: Text {
+        text: "→ " + app.available;
+        color: Theme.accent;
+        font-size: root.font-size;
+        font-weight: 600;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+    if app.error != "": Image {
+        source: Icons.warning;
+        width: 13px;
+        colorize: #C27C0E;
+    }
+}
+
+/// One app in the list view.
+export component AppRow inherits Rectangle {
+    in property <AppItem> app;
+    callback open-menu(item: AppItem, x: length, y: length);
+
+    height: 58px;
+    background: touch.has-hover ? Theme.hover : transparent;
+
+    touch := TouchArea {
+        double-clicked => { AppState.edit(app.id); }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        x: 14px;
+        width: parent.width - 28px;
+        background: Theme.stroke;
+    }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 10px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Avatar {
+                letter: app.initial;
+                tint: app.tint;
+                size: 34px;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            min-width: 120px;
+            HorizontalLayout {
+                spacing: 6px;
+                Text {
+                    text: app.name;
+                    font-weight: 600;
+                    color: app.ignored || app.hidden ? Theme.text-tertiary : Theme.text;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+            }
+            Text {
+                text: app.status != "" ? app.status : app.note != "" ? app.note : app.error != "" ? app.error : app.publisher != "" ? app.publisher : app.source-id;
+                color: app.status != "" ? Theme.text-tertiary : app.note != "" ? Theme.accent : app.error != "" ? #C27C0E : Theme.text-tertiary;
+                font-size: 12px;
+                overflow: elide;
+            }
+            if app.busy: ProgressLine {
+                value: app.progress;
+            }
+        }
+        HorizontalLayout {
+            width: 150px;
+            alignment: start;
+            spacing: 4px;
+            VerticalLayout {
+                alignment: center;
+                Chip {
+                    text: app.source;
+                    fg: app.source == "GitHub" || app.source == "WinGet" || app.source == "MS Store" ? Theme.text : Theme.text-tertiary;
+                }
+            }
+            if app.overridden: VerticalLayout {
+                alignment: center;
+                Image {
+                    source: Icons.edit;
+                    width: 14px;
+                    colorize: Theme.text-tertiary;
+                }
+            }
+            if app.auto-update: VerticalLayout {
+                alignment: center;
+                Image {
+                    source: Icons.bolt;
+                    width: 14px;
+                    colorize: Theme.text-tertiary;
+                }
+            }
+        }
+        VersionText {
+            app: root.app;
+            width: 190px;
+        }
+        HorizontalLayout {
+            width: 96px;
+            alignment: end;
+            if app.busy: VerticalLayout {
+                alignment: center;
+                Spinner {
+                    indeterminate: true;
+                    width: 22px;
+                    height: 22px;
+                }
+            }
+            if app.has-update && !app.busy: VerticalLayout {
+                alignment: center;
+                Button {
+                    text: "Update";
+                    icon: Icons.download;
+                    colorize-icon: true;
+                    primary: true;
+                    clicked => { AppState.update(app.id); }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            more := IconButton {
+                icon: Icons.more;
+                tooltip: "More";
+                clicked => { root.open-menu(app, self.absolute-position.x, self.absolute-position.y + self.height); }
+            }
+        }
+    }
+}
+
+/// One app in the grid views. `size`: 0 large, 1 medium, 2 small.
+export component AppCard inherits Rectangle {
+    in property <AppItem> app;
+    in property <int> size;
+    callback open-menu(item: AppItem, x: length, y: length);
+
+    border-radius: Theme.radius;
+    background: touch.has-hover ? Theme.hover : Theme.surface;
+    border-width: 1px;
+    border-color: app.has-update ? Theme.accent : Theme.stroke;
+
+    touch := TouchArea {
+        double-clicked => { AppState.edit(app.id); }
+    }
+
+    if size == 0: VerticalLayout {
+        padding: 14px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 8px;
+            Avatar {
+                letter: app.initial;
+                tint: app.tint;
+                size: 44px;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            VerticalLayout {
+                alignment: start;
+                IconButton {
+                    icon: Icons.more;
+                    tooltip: "More";
+                    clicked => { root.open-menu(app, self.absolute-position.x, self.absolute-position.y + self.height); }
+                }
+            }
+        }
+        Text {
+            text: app.name;
+            font-weight: 600;
+            font-size: 14px;
+            overflow: elide;
+            color: app.ignored || app.hidden ? Theme.text-tertiary : Theme.text;
+        }
+        Text {
+            text: app.status != "" ? app.status : app.note != "" ? app.note : app.publisher != "" ? app.publisher : app.source-id;
+            color: app.note != "" && app.status == "" ? Theme.accent : Theme.text-tertiary;
+            font-size: 12px;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Chip { text: app.source; }
+            VersionText { app: root.app; }
+        }
+        Rectangle { vertical-stretch: 1; }
+        if app.busy: ProgressLine { value: app.progress; }
+        if app.has-update && !app.busy: Button {
+            text: "Update";
+            icon: Icons.download;
+            colorize-icon: true;
+            primary: true;
+            clicked => { AppState.update(app.id); }
+        }
+    }
+
+    if size == 1: VerticalLayout {
+        padding: 12px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 10px;
+            Avatar {
+                letter: app.initial;
+                tint: app.tint;
+                size: 36px;
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Text {
+                    text: app.name;
+                    font-weight: 600;
+                    overflow: elide;
+                    color: app.ignored || app.hidden ? Theme.text-tertiary : Theme.text;
+                }
+                Text {
+                    text: app.source;
+                    font-size: 11px;
+                    color: Theme.text-tertiary;
+                }
+            }
+            VerticalLayout {
+                alignment: start;
+                IconButton {
+                    icon: Icons.more;
+                    width: 26px;
+                    height: 26px;
+                    clicked => { root.open-menu(app, self.absolute-position.x, self.absolute-position.y + self.height); }
+                }
+            }
+        }
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            spacing: 6px;
+            VersionText {
+                app: root.app;
+                horizontal-stretch: 1;
+            }
+            if app.has-update && !app.busy: IconButton {
+                icon: Icons.download;
+                tooltip: "Update";
+                checked: true;
+                clicked => { AppState.update(app.id); }
+            }
+        }
+        if app.busy: ProgressLine { value: app.progress; }
+    }
+
+    if size == 2: VerticalLayout {
+        padding: 8px;
+        spacing: 6px;
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            Avatar {
+                letter: app.initial;
+                tint: app.tint;
+                size: 36px;
+            }
+        }
+        Text {
+            text: app.name;
+            horizontal-alignment: center;
+            overflow: elide;
+            font-size: 12px;
+            color: app.ignored || app.hidden ? Theme.text-tertiary : Theme.text;
+        }
+        if app.busy: ProgressLine { value: app.progress; }
+        if !app.busy: Text {
+            text: app.has-update ? "→ " + app.available : app.installed;
+            horizontal-alignment: center;
+            overflow: elide;
+            font-size: 11px;
+            color: app.has-update ? Theme.accent : Theme.text-tertiary;
+        }
+    }
+
+    // Small cards open the menu with a click anywhere.
+    if size == 2: TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.open-menu(app, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+        double-clicked => { AppState.edit(app.id); }
+    }
+}
+
+export component AppGrid inherits ScrollView {
+    in property <[AppItem]> apps;
+    in property <int> size;
+    callback open-menu(item: AppItem, x: length, y: length);
+
+    property <length> pad: 14px;
+    property <length> gap: 10px;
+    property <length> min-w: size == 0 ? 230px : size == 1 ? 200px : 128px;
+    property <length> cell-h: size == 0 ? 176px : size == 1 ? 112px : 104px;
+    property <int> cols: max(1, floor((self.visible-width - 2 * pad + gap) / (min-w + gap)));
+    property <length> cell-w: (self.visible-width - 2 * pad - (cols - 1) * gap) / cols;
+
+    content-width: self.visible-width;
+    content-height: 2 * pad + ceil(apps.length / cols) * (cell-h + gap);
+
+    for app[i] in apps: AppCard {
+        x: pad + mod(i, cols) * (cell-w + gap);
+        y: pad + floor(i / cols) * (cell-h + gap);
+        width: cell-w;
+        height: cell-h;
+        app: app;
+        size: root.size;
+        open-menu(a, x, y) => { root.open-menu(a, x, y); }
+    }
+}
+
+export component AppList inherits VerticalLayout {
+    in property <[AppItem]> apps;
+    callback open-menu(item: AppItem, x: length, y: length);
+
+    // Column titles
+    HorizontalLayout {
+        height: 34px;
+        padding-left: 14px;
+        padding-right: 10px;
+        spacing: 12px;
+        Text {
+            text: "Name";
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            font-size: 12px;
+            color: Theme.text-tertiary;
+            min-width: 166px;
+        }
+        Text {
+            text: "Source";
+            width: 150px;
+            vertical-alignment: center;
+            font-size: 12px;
+            color: Theme.text-tertiary;
+        }
+        Text {
+            text: "Version";
+            width: 190px;
+            vertical-alignment: center;
+            font-size: 12px;
+            color: Theme.text-tertiary;
+        }
+        Rectangle { width: 96px + 30px + 12px; }
+    }
+    Rectangle {
+        height: 1px;
+        background: Theme.stroke;
+    }
+    ListView {
+        for app in apps: AppRow {
+            app: app;
+            open-menu(a, x, y) => { root.open-menu(a, x, y); }
+        }
+    }
+}
+
+export component EmptyState inherits VerticalLayout {
+    in property <string> title;
+    in property <string> text;
+    alignment: center;
+    spacing: 6px;
+    HorizontalLayout {
+        alignment: center;
+        Image {
+            source: Icons.check;
+            width: 40px;
+            colorize: Theme.text-tertiary;
+        }
+    }
+    Text {
+        text: title;
+        horizontal-alignment: center;
+        font-size: 16px;
+        font-weight: 600;
+        color: Theme.text-secondary;
+    }
+    Text {
+        text: root.text;
+        horizontal-alignment: center;
+        color: Theme.text-tertiary;
+        wrap: word-wrap;
+    }
+}

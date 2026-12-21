@@ -1,0 +1,212 @@
+import { Palette } from "std-widgets.slint";
+import { Theme } from "globals.slint";
+
+/// A square button with an icon, used in the footer and on cards.
+export component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    in property <string> tooltip;
+    in property <length> icon-size: 16px;
+    callback clicked();
+
+    width: 30px;
+    height: 30px;
+    border-radius: 6px;
+    background: checked ? Theme.selected : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: tooltip;
+    accessible-action-default => { clicked(); }
+
+    Image {
+        source: icon;
+        width: icon-size;
+        height: icon-size;
+        colorize: !enabled ? Theme.text-tertiary : checked ? Theme.accent : Theme.text-secondary;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    if touch.has-hover && tooltip != "": Rectangle {
+        y: -self.height - 4px;
+        x: (root.width - self.width) / 2;
+        width: tip.preferred-width + 12px;
+        height: 22px;
+        background: Palette.control-background;
+        border-color: Theme.stroke;
+        border-width: 1px;
+        border-radius: 4px;
+        z: 100;
+        tip := Text {
+            text: tooltip;
+            font-size: 11px;
+            color: Theme.text;
+        }
+    }
+}
+
+/// Coloured letter tile standing in for an app icon.
+export component Avatar inherits Rectangle {
+    in property <string> letter;
+    in property <color> tint;
+    in property <length> size: 36px;
+    width: size;
+    height: size;
+    border-radius: size * 0.25;
+    background: tint;
+    Text {
+        text: letter;
+        color: white;
+        font-size: size * 0.45;
+        font-weight: 600;
+    }
+}
+
+/// Small rounded label (source, status).
+export component Chip inherits Rectangle {
+    in property <string> text;
+    in property <brush> fg: Theme.text-secondary;
+    in property <brush> bg: Theme.hover;
+    height: 20px;
+    width: label.preferred-width + 14px;
+    border-radius: 10px;
+    background: bg;
+    label := Text {
+        text: root.text;
+        color: fg;
+        font-size: 11px;
+        overflow: elide;
+    }
+}
+
+/// Sidebar entry with icon, label and optional count.
+export component NavButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <int> badge: -1;
+    in property <bool> highlight-badge;
+    in property <bool> selected;
+    in property <bool> dimmed;
+    callback clicked();
+
+    height: 36px;
+    border-radius: 6px;
+    background: selected ? Theme.selected : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { clicked(); }
+
+    if selected: Rectangle {
+        x: 0;
+        width: 3px;
+        height: 16px;
+        border-radius: 1.5px;
+        background: Theme.accent;
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 12px;
+        Image {
+            source: icon;
+            width: 18px;
+            colorize: selected ? Theme.accent : Theme.text-secondary;
+            opacity: dimmed ? 0.5 : 1;
+        }
+        Text {
+            text: label;
+            vertical-alignment: center;
+            color: dimmed ? Theme.text-tertiary : Theme.text;
+            font-weight: selected ? 600 : 400;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if badge >= 0: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: max(22px, count.preferred-width + 12px);
+                height: 18px;
+                border-radius: 9px;
+                background: highlight-badge && badge > 0 ? Theme.accent : Theme.hover;
+                count := Text {
+                    text: badge;
+                    font-size: 11px;
+                    font-weight: 600;
+                    color: highlight-badge && badge > 0 ? Theme.accent-text : Theme.text-secondary;
+                }
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// Label on the left, control(s) on the right.
+export component FormRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <length> label-width: 150px;
+    spacing: 12px;
+    Text {
+        text: label;
+        width: label-width;
+        vertical-alignment: center;
+        color: Theme.text-secondary;
+        overflow: elide;
+    }
+    @children
+}
+
+/// Explanatory text under a form field.
+export component Hint inherits Text {
+    color: Theme.text-tertiary;
+    font-size: 11px;
+    wrap: word-wrap;
+}
+
+/// One entry of a popup menu.
+export component MenuRow inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    in property <bool> danger;
+    callback clicked();
+    height: 32px;
+    border-radius: 4px;
+    background: touch.has-hover ? Theme.hover : transparent;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        Image {
+            source: icon;
+            width: 16px;
+            colorize: danger ? Theme.danger : Theme.text-secondary;
+        }
+        Text {
+            text: root.text;
+            vertical-alignment: center;
+            color: danger ? Theme.danger : Theme.text;
+        }
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+/// Floating surface for menus and dialogs.
+export component Panel inherits Rectangle {
+    background: Palette.background;
+    border-color: Theme.stroke;
+    border-width: 1px;
+    border-radius: Theme.radius;
+    drop-shadow-blur: 16px;
+    drop-shadow-color: #00000040;
+    drop-shadow-offset-y: 4px;
+}

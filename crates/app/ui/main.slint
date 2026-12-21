@@ -1,0 +1,469 @@
+import { Button, LineEdit, CheckBox, Spinner, Palette } from "std-widgets.slint";
+import { AppItem, AppState, ConfirmState, EditState, HistoryItem, Icons, RunningState, SettingsState, Theme } from "globals.slint";
+import { IconButton, MenuRow, NavButton, Panel } from "controls.slint";
+import { AppGrid, AppList, EmptyState } from "apps.slint";
+import { ConfirmDialog, EditDialog, RunningDialog } from "dialogs.slint";
+import { HistoryPage, SettingsPage } from "pages.slint";
+
+export { AppState, EditState, SettingsState, ConfirmState, RunningState, AppItem, HistoryItem }
+
+component Header inherits HorizontalLayout {
+    padding-left: 16px;
+    padding-right: 16px;
+    padding-top: 10px;
+    padding-bottom: 10px;
+    spacing: 10px;
+
+    VerticalLayout {
+        alignment: center;
+        Image {
+            source: Icons.app;
+            width: 28px;
+            height: 28px;
+        }
+    }
+    Text {
+        text: "App Manager";
+        font-size: 17px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    Rectangle { horizontal-stretch: 1; min-width: 12px; }
+    LineEdit {
+        width: 300px;
+        placeholder-text: "Search apps";
+        text <=> AppState.search;
+        edited => { AppState.view-changed(); }
+    }
+    Button {
+        text: "Check for updates";
+        icon: Icons.refresh;
+        colorize-icon: true;
+        enabled: !AppState.busy;
+        clicked => { AppState.refresh(); }
+    }
+    Button {
+        text: AppState.count-updates > 0 ? "Update all (" + AppState.count-updates + ")" : "Update all";
+        icon: Icons.download;
+        colorize-icon: true;
+        primary: true;
+        enabled: AppState.count-updates > 0 && !AppState.busy;
+        clicked => { AppState.update-all(); }
+    }
+    Button {
+        text: "Add GitHub app";
+        icon: Icons.plus;
+        colorize-icon: true;
+        clicked => { AppState.add-github-app(); }
+    }
+}
+
+component SidebarLabel inherits Text {
+    color: Theme.text-tertiary;
+    font-size: 11px;
+    font-weight: 600;
+    height: 26px;
+    vertical-alignment: bottom;
+}
+
+component Sidebar inherits Rectangle {
+    callback navigate();
+    border-radius: Theme.radius;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.stroke;
+
+    VerticalLayout {
+        padding: 8px;
+        spacing: 2px;
+
+        NavButton {
+            icon: Icons.apps;
+            label: "Installed";
+            badge: AppState.count-installed;
+            selected: AppState.page == "installed";
+            clicked => { AppState.page = "installed"; root.navigate(); }
+        }
+        NavButton {
+            icon: Icons.update;
+            label: "Updates";
+            badge: AppState.count-updates;
+            highlight-badge: true;
+            selected: AppState.page == "updates";
+            clicked => { AppState.page = "updates"; root.navigate(); }
+        }
+        NavButton {
+            icon: Icons.branch;
+            label: "GitHub apps";
+            badge: AppState.count-github;
+            selected: AppState.page == "github";
+            clicked => { AppState.page = "github"; root.navigate(); }
+        }
+        NavButton {
+            icon: Icons.eye-off;
+            label: "Ignored & hidden";
+            badge: AppState.count-ignored;
+            selected: AppState.page == "ignored";
+            clicked => { AppState.page = "ignored"; root.navigate(); }
+        }
+
+        SidebarLabel { text: "  SOURCES"; }
+        NavButton {
+            icon: Icons.package;
+            label: "WinGet";
+            badge: AppState.count-winget;
+            dimmed: !AppState.winget-available;
+            selected: AppState.page == "src-winget";
+            clicked => { AppState.page = "src-winget"; root.navigate(); }
+        }
+        NavButton {
+            icon: Icons.monitor;
+            label: "No update source";
+            badge: AppState.count-local;
+            selected: AppState.page == "src-local";
+            clicked => { AppState.page = "src-local"; root.navigate(); }
+        }
+
+        Rectangle { vertical-stretch: 1; }
+
+        NavButton {
+            icon: Icons.history;
+            label: "History";
+            selected: AppState.page == "history";
+            clicked => { AppState.page = "history"; root.navigate(); }
+        }
+        NavButton {
+            icon: Icons.settings;
+            label: "Settings";
+            selected: AppState.page == "settings";
+            clicked => { AppState.page = "settings"; root.navigate(); }
+        }
+    }
+}
+
+component Footer inherits Rectangle {
+    callback open-sort(x: length, y: length);
+    callback open-filter(x: length, y: length);
+    height: 40px;
+
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 12px;
+        padding-top: 5px;
+        padding-bottom: 5px;
+        spacing: 4px;
+
+        Text {
+            text: AppState.apps.length == 1 ? "1 item" : AppState.apps.length + " items";
+            vertical-alignment: center;
+            color: Theme.text-secondary;
+            font-size: 12px;
+        }
+        if AppState.busy: HorizontalLayout {
+            padding-left: 16px;
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                Spinner {
+                    indeterminate: AppState.status-progress < 0;
+                    progress: max(0, AppState.status-progress);
+                    width: 16px;
+                    height: 16px;
+                }
+            }
+            Text {
+                text: AppState.status;
+                vertical-alignment: center;
+                color: Theme.text-secondary;
+                font-size: 12px;
+                overflow: elide;
+                max-width: 420px;
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+
+        sort := Rectangle {
+            width: sort-row.preferred-width + 16px;
+            height: 30px;
+            border-radius: 6px;
+            background: sort-touch.has-hover ? Theme.hover : transparent;
+            sort-row := HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                spacing: 6px;
+                Image {
+                    source: Icons.sort;
+                    width: 14px;
+                    colorize: Theme.text-secondary;
+                }
+                Text {
+                    text: AppState.sort-options[AppState.sort-index];
+                    vertical-alignment: center;
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                }
+            }
+            sort-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.open-sort(sort.absolute-position.x, sort.absolute-position.y); }
+            }
+        }
+        filter := IconButton {
+            icon: Icons.sliders;
+            tooltip: "Filter";
+            checked: AppState.show-hidden;
+            clicked => { root.open-filter(self.absolute-position.x, self.absolute-position.y); }
+        }
+        VerticalLayout {
+            alignment: center;
+            padding-left: 4px;
+            padding-right: 4px;
+            Rectangle {
+                width: 1px;
+                height: 18px;
+                background: Theme.stroke;
+            }
+        }
+        IconButton {
+            icon: Icons.grid-large;
+            tooltip: "Large tiles";
+            checked: AppState.view-mode == 0;
+            clicked => { AppState.view-mode = 0; AppState.view-changed(); }
+        }
+        IconButton {
+            icon: Icons.grid-medium;
+            tooltip: "Medium tiles";
+            checked: AppState.view-mode == 1;
+            clicked => { AppState.view-mode = 1; AppState.view-changed(); }
+        }
+        IconButton {
+            icon: Icons.grid-small;
+            tooltip: "Small tiles";
+            checked: AppState.view-mode == 2;
+            clicked => { AppState.view-mode = 2; AppState.view-changed(); }
+        }
+        IconButton {
+            icon: Icons.list;
+            tooltip: "List";
+            checked: AppState.view-mode == 3;
+            clicked => { AppState.view-mode = 3; AppState.view-changed(); }
+        }
+    }
+}
+
+component ContentArea inherits Rectangle {
+    callback open-menu(item: AppItem, x: length, y: length);
+    property <bool> app-page: AppState.page != "history" && AppState.page != "settings";
+    border-radius: Theme.radius;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.stroke;
+    clip: true;
+
+    if app-page && AppState.apps.length == 0: EmptyState {
+        title: AppState.search != "" ? "No matches" : AppState.page == "updates" ? "Everything is up to date" : "Nothing here yet";
+        text: AppState.search != "" ? "No app matches \"" + AppState.search + "\"." : AppState.page == "github" ? "Link an installed app to its GitHub repo with Edit entry, or add a portable app with Add GitHub app." : AppState.busy ? "Scanning…" : "";
+    }
+    if app-page && AppState.apps.length > 0 && AppState.view-mode == 3: AppList {
+        apps: AppState.apps;
+        open-menu(a, x, y) => { root.open-menu(a, x, y); }
+    }
+    if app-page && AppState.apps.length > 0 && AppState.view-mode < 3: AppGrid {
+        apps: AppState.apps;
+        size: AppState.view-mode;
+        open-menu(a, x, y) => { root.open-menu(a, x, y); }
+    }
+    if AppState.page == "history": HistoryPage { }
+    if AppState.page == "settings": SettingsPage { }
+}
+
+export component MainWindow inherits Window {
+    title: "App Manager";
+    icon: Icons.app;
+    preferred-width: 1240px;
+    preferred-height: 780px;
+    min-width: 960px;
+    min-height: 560px;
+    background: Theme.window;
+    default-font-size: 13px;
+
+    property <length> menu-x;
+    property <length> menu-y;
+    property <length> pop-x;
+    property <length> pop-y;
+
+    public function apply-theme(index: int) {
+        if (index == 1) {
+            Palette.color-scheme = ColorScheme.light;
+        } else if (index == 2) {
+            Palette.color-scheme = ColorScheme.dark;
+        } else {
+            Palette.color-scheme = ColorScheme.unknown;
+        }
+    }
+
+    VerticalLayout {
+        Header { }
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 10px;
+            Sidebar {
+                width: 220px;
+                navigate => { AppState.view-changed(); }
+            }
+            ContentArea {
+                horizontal-stretch: 1;
+                open-menu(item, x, y) => {
+                    AppState.menu-app = item;
+                    root.menu-x = min(x - 190px, root.width - 236px);
+                    root.menu-y = min(y + 2px, root.height - 250px);
+                    app-menu.show();
+                }
+            }
+        }
+        Footer {
+            open-sort(x, y) => {
+                root.pop-x = x;
+                root.pop-y = y - 4px - 4 * 32px - 10px;
+                sort-menu.show();
+            }
+            open-filter(x, y) => {
+                root.pop-x = min(x, root.width - 260px);
+                root.pop-y = y - 4px - 60px;
+                filter-menu.show();
+            }
+        }
+    }
+
+    app-menu := PopupWindow {
+        x: root.menu-x;
+        y: root.menu-y;
+        width: 226px;
+        Panel {
+            height: menu-layout.preferred-height;
+            menu-layout := VerticalLayout {
+                padding: 4px;
+                if AppState.menu-app.has-update && !AppState.menu-app.busy: MenuRow {
+                    icon: Icons.download;
+                    text: "Update to " + AppState.menu-app.available;
+                    clicked => { AppState.update(AppState.menu-app.id); }
+                }
+                if AppState.menu-app.has-update: MenuRow {
+                    icon: Icons.skip;
+                    text: "Skip this version";
+                    clicked => { AppState.skip-version(AppState.menu-app.id); }
+                }
+                MenuRow {
+                    icon: Icons.bolt;
+                    text: AppState.menu-app.auto-update ? "Stop updating automatically" : "Update automatically";
+                    clicked => { AppState.set-auto(AppState.menu-app.id, !AppState.menu-app.auto-update); }
+                }
+                MenuRow {
+                    icon: Icons.eye-off;
+                    text: AppState.menu-app.ignored ? "Show updates again" : "Ignore updates";
+                    clicked => { AppState.set-ignored(AppState.menu-app.id, !AppState.menu-app.ignored); }
+                }
+                MenuRow {
+                    icon: Icons.edit;
+                    text: "Edit entry…";
+                    clicked => { AppState.edit(AppState.menu-app.id); }
+                }
+                if AppState.menu-app.location != "": MenuRow {
+                    icon: AppState.menu-app.source == "GitHub" ? Icons.link : Icons.folder;
+                    text: AppState.menu-app.location.starts-with("http") ? "Open GitHub page" : "Open install folder";
+                    clicked => { AppState.open-location(AppState.menu-app.id); }
+                }
+                Rectangle {
+                    height: 9px;
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.stroke;
+                    }
+                }
+                MenuRow {
+                    icon: Icons.trash;
+                    danger: true;
+                    text: AppState.menu-app.custom ? "Remove from list" : "Uninstall…";
+                    clicked => { AppState.uninstall(AppState.menu-app.id); }
+                }
+            }
+        }
+    }
+
+    sort-menu := PopupWindow {
+        x: root.pop-x;
+        y: root.pop-y;
+        width: 180px;
+        Panel {
+            height: sort-layout.preferred-height;
+            sort-layout := VerticalLayout {
+                padding: 4px;
+                for option[i] in AppState.sort-options: MenuRow {
+                    icon: AppState.sort-index == i ? Icons.check : @image-url("");
+                    text: option;
+                    clicked => { AppState.sort-index = i; AppState.view-changed(); }
+                }
+            }
+        }
+    }
+
+    filter-menu := PopupWindow {
+        x: root.pop-x;
+        y: root.pop-y;
+        width: 250px;
+        close-policy: close-on-click-outside;
+        Panel {
+            height: filter-layout.preferred-height;
+            filter-layout := VerticalLayout {
+                padding: 12px;
+                CheckBox {
+                    text: "Show hidden and ignored apps";
+                    checked <=> AppState.show-hidden;
+                    toggled => { AppState.view-changed(); }
+                }
+            }
+        }
+    }
+
+    // Notice bar
+    if AppState.notice != "": Rectangle {
+        x: (root.width - self.width) / 2;
+        y: root.height - 40px - self.height - 10px;
+        width: min(720px, root.width - 80px);
+        height: notice-row.preferred-height;
+        border-radius: 8px;
+        background: AppState.notice-error ? #FDE7E9 : Palette.control-background;
+        border-width: 1px;
+        border-color: AppState.notice-error ? #C42B1C66 : Theme.stroke;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: #00000030;
+        notice-row := HorizontalLayout {
+            padding: 10px;
+            padding-left: 14px;
+            spacing: 10px;
+            Image {
+                source: AppState.notice-error ? Icons.warning : Icons.check;
+                width: 18px;
+                colorize: AppState.notice-error ? Theme.danger : Theme.success;
+            }
+            Text {
+                text: AppState.notice;
+                wrap: word-wrap;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                color: AppState.notice-error ? #5C0F08 : Theme.text;
+            }
+            IconButton {
+                icon: Icons.close;
+                width: 26px;
+                height: 26px;
+                clicked => { AppState.dismiss-notice(); }
+            }
+        }
+    }
+
+    if EditState.open: EditDialog { }
+    if ConfirmState.open: ConfirmDialog { }
+    if RunningState.open: RunningDialog { }
+}

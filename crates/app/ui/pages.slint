@@ -1,0 +1,220 @@
+import { Button, CheckBox, ComboBox, LineEdit, ListView, ScrollView, SpinBox, Switch, Palette } from "std-widgets.slint";
+import { AppState, HistoryItem, Icons, SettingsState, Theme } from "globals.slint";
+import { FormRow, Hint } from "controls.slint";
+
+export component HistoryPage inherits VerticalLayout {
+    HorizontalLayout {
+        padding: 14px;
+        spacing: 8px;
+        Text {
+            text: "History";
+            font-size: 18px;
+            font-weight: 600;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
+        Button {
+            text: "Clear";
+            icon: Icons.trash;
+            colorize-icon: true;
+            enabled: AppState.history.length > 0;
+            clicked => { SettingsState.clear-history(); }
+        }
+    }
+    Rectangle {
+        height: 1px;
+        background: Theme.stroke;
+    }
+    if AppState.history.length == 0: Text {
+        text: "Updates and uninstalls will be listed here.";
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        vertical-stretch: 1;
+        color: Theme.text-tertiary;
+    }
+    if AppState.history.length > 0: ListView {
+        for item in AppState.history: Rectangle {
+            height: 52px;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        source: item.ok ? Icons.check : Icons.warning;
+                        width: 18px;
+                        colorize: item.ok ? Theme.success : Theme.danger;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: item.app + " · " + item.action;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: item.message != "" ? item.message : item.versions;
+                        color: item.ok ? Theme.text-tertiary : Theme.danger;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                }
+                Text {
+                    text: item.versions;
+                    width: 180px;
+                    color: Theme.text-secondary;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Text {
+                    text: item.time;
+                    width: 140px;
+                    color: Theme.text-tertiary;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    horizontal-alignment: right;
+                }
+            }
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                x: 14px;
+                width: parent.width - 28px;
+                background: Theme.stroke;
+            }
+        }
+    }
+}
+
+component Section inherits VerticalLayout {
+    in property <string> title;
+    spacing: 10px;
+    Text {
+        text: title;
+        font-size: 15px;
+        font-weight: 600;
+    }
+    @children
+}
+
+export component SettingsPage inherits ScrollView {
+    VerticalLayout {
+        padding: 24px;
+        spacing: 26px;
+        alignment: start;
+
+        Text {
+            text: "Settings";
+            font-size: 22px;
+            font-weight: 600;
+        }
+
+        Section {
+            title: "Appearance";
+            FormRow {
+                label: "Theme";
+                ComboBox {
+                    model: ["System", "Light", "Dark"];
+                    current-index <=> SettingsState.theme-index;
+                    selected => { SettingsState.changed(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+
+        Section {
+            title: "Updates";
+            FormRow {
+                label: "Automatic checks";
+                ComboBox {
+                    model: ["Off — only when I click Check", "Check and show updates", "Check and install updates"];
+                    current-index <=> SettingsState.auto-update-index;
+                    selected => { SettingsState.changed(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            FormRow {
+                label: "Check every (hours)";
+                SpinBox {
+                    minimum: 1;
+                    maximum: 168;
+                    value <=> SettingsState.interval-hours;
+                    edited => { SettingsState.changed(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            Hint {
+                text: "Apps set to \"Automatic\" in Edit entry are updated on every scheduled check, even when this is set to show only. Installs only happen while App Manager is running.";
+            }
+        }
+
+        Section {
+            title: "Sources";
+            FormRow {
+                label: "WinGet";
+                Switch {
+                    text: AppState.winget-available ? "Enabled" : "Enabled (WinGet was not found)";
+                    checked <=> SettingsState.winget-enabled;
+                    toggled => { SettingsState.changed(); }
+                }
+            }
+            FormRow {
+                label: "Microsoft Store / MSIX";
+                Switch {
+                    text: "Show MSIX packages (many are part of Windows)";
+                    checked <=> SettingsState.show-msix;
+                    toggled => { SettingsState.changed(); }
+                }
+            }
+            FormRow {
+                label: "GitHub token";
+                LineEdit {
+                    input-type: password;
+                    text <=> SettingsState.github-token;
+                    placeholder-text: "optional personal access token (no scopes needed)";
+                    edited => { SettingsState.changed(); }
+                }
+            }
+            Hint {
+                text: "Without a token GitHub allows 60 checks per hour. A fine-grained token with no permissions raises that to 5000 and gives access to your private repos when granted.";
+            }
+        }
+
+        Section {
+            title: "Your corrections";
+            Hint {
+                text: "Export saves every edited entry and added GitHub app to a JSON file, for backup or another PC.";
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Button {
+                    text: "Export…";
+                    clicked => { SettingsState.export-data(); }
+                }
+                Button {
+                    text: "Import…";
+                    clicked => { SettingsState.import-data(); }
+                }
+                Button {
+                    text: "Open data folder";
+                    icon: Icons.folder;
+                    colorize-icon: true;
+                    clicked => { SettingsState.open-data-folder(); }
+                }
+            }
+            Hint {
+                text: "Data folder: " + SettingsState.data-folder;
+            }
+        }
+
+        Text {
+            text: "App Manager " + SettingsState.version;
+            color: Theme.text-tertiary;
+            font-size: 12px;
+        }
+    }
+}

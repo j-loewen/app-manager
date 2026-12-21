@@ -1,0 +1,16 @@
+[package]
+name = "am-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Domain model, identity/override resolution, settings and storage for App Manager"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+async-trait.workspace = true
+rusqlite.workspace = true
+directories.workspace = true
+tracing.workspace = true

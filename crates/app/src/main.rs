@@ -1,0 +1,818 @@
+// No console window in release builds.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod edit;
+mod view;
+
+use am_core::paths::AppPaths;
+use am_core::settings::{AutoUpdate, Settings, Theme as ThemeSetting, ViewMode};
+use am_core::{Override, ResolvedApp, UpdatePolicy, UpdateTarget};
+use am_sources::engine::{Engine, Event, UpdateOptions};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+slint::include_modules!();
+
+/// UI-thread state that does not live in Slint properties.
+struct Ui {
+    apps: Vec<ResolvedApp>,
+    /// Per-app operation status: (message, fraction or -1).
+    busy: HashMap<String, (String, f32)>,
+    /// Scan status.
+    global: Option<(String, f32)>,
+    model: Rc<VecModel<AppItem>>,
+    /// Fingerprints in model order.
+    shown: Vec<String>,
+    notice_timer: slint::Timer,
+    confirm: Option<Box<dyn FnOnce()>>,
+    /// Update waiting for the running-apps dialog: all apps, running apps.
+    pending_update: Option<(Vec<String>, Vec<String>)>,
+}
+
+thread_local! {
+    static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
+}
+
+fn with_ui<R>(f: impl FnOnce(&mut Ui) -> R) -> R {
+    UI.with(|u| f(u.borrow_mut().as_mut().expect("UI state initialised")))
+}
+
+fn theme_index(t: ThemeSetting) -> i32 {
+    match t {
+        ThemeSetting::System => 0,
+        ThemeSetting::Light => 1,
+        ThemeSetting::Dark => 2,
+    }
+}
+
+fn view_index(v: ViewMode) -> i32 {
+    match v {
+        ViewMode::LargeGrid => 0,
+        ViewMode::MediumGrid => 1,
+        ViewMode::SmallGrid => 2,
+        ViewMode::List => 3,
+    }
+}
+
+fn view_from_index(i: i32) -> ViewMode {
+    match i {
+        0 => ViewMode::LargeGrid,
+        1 => ViewMode::MediumGrid,
+        2 => ViewMode::SmallGrid,
+        _ => ViewMode::List,
+    }
+}
+
+fn to_item(app: &ResolvedApp, busy: Option<&(String, f32)>) -> AppItem {
+    let (r, g, b) = view::tint(&app.name);
+    let location = match &app.target {
+        UpdateTarget::GitHub(bind) => bind.owner_repo().map(|(o, r)| format!("https://github.com/{o}/{r}")).unwrap_or_default(),
+        _ => app.package.install_location.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+    };
+    let source_id = match app.target.id() {
+        id if id.is_empty() => app.package.source_id.clone(),
+        id => id,
+    };
+    AppItem {
+        id: app.package.fingerprint.as_str().into(),
+        name: app.name.as_str().into(),
+        publisher: app.package.publisher.as_str().into(),
+        initial: view::initial(&app.name).into(),
+        tint: slint::Color::from_rgb_u8(r, g, b),
+        source: app.target.kind().label().into(),
+        source_id: source_id.into(),
+        installed: app.installed_version.as_str().into(),
+        available: app.available_version.clone().unwrap_or_default().into(),
+        has_update: app.has_update,
+        auto_update: app.auto_update,
+        ignored: app.ignored,
+        hidden: app.over.hidden,
+        overridden: app.overridden,
+        custom: app.package.fingerprint.starts_with("github:"),
+        error: app.check_error.clone().unwrap_or_default().into(),
+        note: app.note.clone().unwrap_or_default().into(),
+        busy: busy.is_some(),
+        status: busy.map(|b| b.0.clone()).unwrap_or_default().into(),
+        progress: busy.map(|b| b.1).unwrap_or(-1.0),
+        location: location.into(),
+    }
+}
+
+/// Recomputes the visible list and the sidebar counts.
+fn rebuild(ui: &MainWindow) {
+    let state = ui.global::<AppState>();
+    let page = view::Page::parse(&state.get_page());
+    let sort = view::sort_from_index(state.get_sort_index());
+    let search = state.get_search().to_string();
+    let show_hidden = state.get_show_hidden();
+    with_ui(|u| {
+        let idx = view::select(&u.apps, page, &search, sort, show_hidden);
+        let items: Vec<AppItem> = idx.iter().map(|&i| to_item(&u.apps[i], u.busy.get(&u.apps[i].package.fingerprint))).collect();
+        u.shown = idx.iter().map(|&i| u.apps[i].package.fingerprint.clone()).collect();
+        u.model.set_vec(items);
+        let c = view::counts(&u.apps);
+        state.set_count_installed(c.installed as i32);
+        state.set_count_updates(c.updates as i32);
+        state.set_count_github(c.github as i32);
+        state.set_count_ignored(c.ignored as i32);
+        state.set_count_winget(c.winget as i32);
+        state.set_count_local(c.local as i32);
+    });
+    update_status(ui);
+}
+
+/// Refreshes one row after its progress changed, without rebuilding the list.
+fn refresh_row(fingerprint: &str) {
+    with_ui(|u| {
+        let Some(row) = u.shown.iter().position(|f| f == fingerprint) else { return };
+        let Some(app) = u.apps.iter().find(|a| a.package.fingerprint == fingerprint) else { return };
+        u.model.set_row_data(row, to_item(app, u.busy.get(fingerprint)));
+    });
+}
+
+fn update_status(ui: &MainWindow) {
+    let state = ui.global::<AppState>();
+    let (busy, text, progress) = with_ui(|u| {
+        if let Some((fp, (msg, p))) = u.busy.iter().next() {
+            let name = u.apps.iter().find(|a| &a.package.fingerprint == fp).map(|a| a.name.clone()).unwrap_or_default();
+            let more = if u.busy.len() > 1 { format!(" (+{} queued)", u.busy.len() - 1) } else { String::new() };
+            (true, format!("{name}: {msg}{more}"), *p)
+        } else if let Some((msg, p)) = &u.global {
+            (true, msg.clone(), *p)
+        } else {
+            (false, String::new(), -1.0)
+        }
+    });
+    state.set_busy(busy);
+    state.set_status(text.into());
+    state.set_status_progress(progress);
+}
+
+fn show_notice(ui: &MainWindow, message: &str, error: bool) {
+    let state = ui.global::<AppState>();
+    state.set_notice(message.into());
+    state.set_notice_error(error);
+    let weak = ui.as_weak();
+    let timeout = if error { Duration::from_secs(20) } else { Duration::from_secs(6) };
+    with_ui(|u| {
+        u.notice_timer.start(slint::TimerMode::SingleShot, timeout, move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.global::<AppState>().set_notice(SharedString::new());
+            }
+        })
+    });
+}
+
+fn handle_event(ui: &MainWindow, event: Event) {
+    match event {
+        Event::Apps(apps) => {
+            with_ui(|u| u.apps = apps);
+            rebuild(ui);
+        }
+        Event::Progress { fingerprint: Some(fp), message, fraction } => {
+            with_ui(|u| u.busy.insert(fp.clone(), (message, fraction.unwrap_or(-1.0))));
+            refresh_row(&fp);
+            update_status(ui);
+        }
+        Event::Progress { fingerprint: None, message, fraction } => {
+            with_ui(|u| u.global = Some((message, fraction.unwrap_or(-1.0))));
+            update_status(ui);
+        }
+        Event::Done { fingerprint: Some(fp) } => {
+            with_ui(|u| u.busy.remove(&fp));
+            refresh_row(&fp);
+            update_status(ui);
+        }
+        Event::Done { fingerprint: None } => {
+            with_ui(|u| u.global = None);
+            update_status(ui);
+        }
+        Event::Notice { error, message } => show_notice(ui, &message, error),
+        Event::History(entries) => {
+            let items: Vec<HistoryItem> = entries
+                .iter()
+                .map(|h| HistoryItem {
+                    time: h.time.as_str().into(),
+                    app: h.app.as_str().into(),
+                    action: h.action.as_str().into(),
+                    versions: match (h.from_version.is_empty(), h.to_version.is_empty()) {
+                        (false, false) => format!("{} → {}", h.from_version, h.to_version),
+                        (false, true) => h.from_version.clone(),
+                        (true, false) => format!("→ {}", h.to_version),
+                        _ => String::new(),
+                    }
+                    .into(),
+                    ok: h.success,
+                    message: h.message.as_str().into(),
+                })
+                .collect();
+            ui.global::<AppState>().set_history(ModelRc::new(VecModel::from(items)));
+        }
+        Event::Sources(sources) => {
+            for s in sources {
+                if s.kind == am_core::SourceKind::WinGet {
+                    ui.global::<AppState>().set_winget_available(s.available);
+                }
+            }
+        }
+    }
+}
+
+fn read_form(es: &EditState) -> edit::Form {
+    edit::Form {
+        name: es.get_name().into(),
+        source_index: es.get_source_index(),
+        winget_id: es.get_winget_id().into(),
+        repo: es.get_repo().into(),
+        asset_pattern: es.get_asset_pattern().into(),
+        method_index: es.get_method_index(),
+        installer_args: es.get_installer_args().into(),
+        zip_target: es.get_zip_target().into(),
+        zip_keep: es.get_zip_keep().into(),
+        prereleases: es.get_prereleases(),
+        verify: es.get_verify(),
+        version_index: es.get_version_index(),
+        version_path: es.get_version_path().into(),
+        version_regex: es.get_version_regex().into(),
+        policy_index: es.get_policy_index(),
+        hidden: es.get_hidden(),
+        pin_winget: es.get_pin_winget(),
+    }
+}
+
+fn write_form(es: &EditState, f: &edit::Form) {
+    es.set_name(f.name.as_str().into());
+    es.set_source_index(f.source_index);
+    es.set_winget_id(f.winget_id.as_str().into());
+    es.set_repo(f.repo.as_str().into());
+    es.set_asset_pattern(f.asset_pattern.as_str().into());
+    es.set_method_index(f.method_index);
+    es.set_installer_args(f.installer_args.as_str().into());
+    es.set_zip_target(f.zip_target.as_str().into());
+    es.set_zip_keep(f.zip_keep.as_str().into());
+    es.set_prereleases(f.prereleases);
+    es.set_verify(f.verify);
+    es.set_version_index(f.version_index);
+    es.set_version_path(f.version_path.as_str().into());
+    es.set_version_regex(f.version_regex.as_str().into());
+    es.set_policy_index(f.policy_index);
+    es.set_hidden(f.hidden);
+    es.set_pin_winget(f.pin_winget);
+    es.set_preview(SharedString::new());
+    es.set_preview_busy(false);
+    es.set_error(SharedString::new());
+}
+
+fn read_settings(ui: &MainWindow, base: &Settings) -> Settings {
+    let s = ui.global::<SettingsState>();
+    let state = ui.global::<AppState>();
+    Settings {
+        theme: match s.get_theme_index() {
+            1 => ThemeSetting::Light,
+            2 => ThemeSetting::Dark,
+            _ => ThemeSetting::System,
+        },
+        auto_update: match s.get_auto_update_index() {
+            0 => AutoUpdate::Off,
+            2 => AutoUpdate::Install,
+            _ => AutoUpdate::Notify,
+        },
+        check_interval_hours: s.get_interval_hours().clamp(1, 168) as u32,
+        github_token: s.get_github_token().trim().to_string(),
+        winget_enabled: s.get_winget_enabled(),
+        show_msix: s.get_show_msix(),
+        view_mode: view_from_index(state.get_view_mode()),
+        sort: view::sort_from_index(state.get_sort_index()),
+        ..base.clone()
+    }
+}
+
+fn init_logging(paths: &AppPaths) {
+    let _ = std::fs::create_dir_all(paths.log_dir());
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+    match std::fs::File::create(paths.log_dir().join("app-manager.log")) {
+        Ok(file) => {
+            let _ = tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false).with_writer(std::sync::Mutex::new(file)).try_init();
+        }
+        Err(_) => {
+            let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+        }
+    }
+}
+
+fn main() -> anyhow::Result<()> {
+    let paths = AppPaths::detect()?;
+    init_logging(&paths);
+    let settings = Settings::load(&paths.settings_file());
+
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+    let rt = runtime.handle().clone();
+
+    let ui = MainWindow::new()?;
+    let model = Rc::new(VecModel::<AppItem>::default());
+    ui.global::<AppState>().set_apps(ModelRc::from(model.clone()));
+    UI.with(|u| {
+        *u.borrow_mut() = Some(Ui {
+            apps: Vec::new(),
+            busy: HashMap::new(),
+            global: None,
+            model,
+            shown: Vec::new(),
+            notice_timer: slint::Timer::default(),
+            confirm: None,
+            pending_update: None,
+        })
+    });
+
+    // Initial UI state from settings.
+    ui.invoke_apply_theme(theme_index(settings.theme));
+    {
+        let state = ui.global::<AppState>();
+        state.set_view_mode(view_index(settings.view_mode));
+        state.set_sort_index(view::sort_to_index(settings.sort));
+        let s = ui.global::<SettingsState>();
+        s.set_theme_index(theme_index(settings.theme));
+        s.set_auto_update_index(match settings.auto_update {
+            AutoUpdate::Off => 0,
+            AutoUpdate::Notify => 1,
+            AutoUpdate::Install => 2,
+        });
+        s.set_interval_hours(settings.check_interval_hours as i32);
+        s.set_github_token(settings.github_token.as_str().into());
+        s.set_winget_enabled(settings.winget_enabled);
+        s.set_show_msix(settings.show_msix);
+        s.set_data_folder(paths.data_dir.display().to_string().into());
+        s.set_version(env!("CARGO_PKG_VERSION").into());
+    }
+
+    // Engine events are delivered on the UI thread.
+    let weak = ui.as_weak();
+    let sink: am_sources::engine::EventSink = Arc::new(move |event| {
+        let weak = weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                handle_event(&ui, event);
+            }
+        });
+    });
+    let engine = Engine::new(paths.clone(), settings, sink)?;
+
+    wire_app_state(&ui, &engine, &rt);
+    wire_edit(&ui, &engine, &rt);
+    wire_settings(&ui, &engine, &rt);
+    wire_running(&ui, &engine, &rt);
+    ui.global::<ConfirmState>().on_accepted(|| {
+        if let Some(action) = with_ui(|u| u.confirm.take()) {
+            action();
+        }
+    });
+
+    // Show the last scan immediately, then check in the background.
+    engine.load_cached();
+    {
+        let engine = engine.clone();
+        rt.spawn(async move { engine.refresh().await });
+    }
+    // Scheduled checks.
+    {
+        let engine = engine.clone();
+        rt.spawn(async move {
+            let mut last = Instant::now();
+            loop {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                let s = engine.settings();
+                let due = last.elapsed() >= Duration::from_secs(u64::from(s.check_interval_hours.max(1)) * 3600);
+                if due && (s.auto_update != AutoUpdate::Off || engine.has_auto_apps()) {
+                    tracing::info!("scheduled update check");
+                    engine.scheduled_check().await;
+                    last = Instant::now();
+                }
+            }
+        });
+    }
+
+    ui.run()?;
+    runtime.shutdown_timeout(Duration::from_secs(2));
+    Ok(())
+}
+
+fn wire_app_state(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) {
+    let state = ui.global::<AppState>();
+
+    let weak = ui.as_weak();
+    let eng = engine.clone();
+    state.on_view_changed(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let current = eng.settings();
+        let new = Settings {
+            view_mode: view_from_index(ui.global::<AppState>().get_view_mode()),
+            sort: view::sort_from_index(ui.global::<AppState>().get_sort_index()),
+            ..current.clone()
+        };
+        if new != current {
+            // Saving re-publishes the apps, which rebuilds the list too.
+            eng.save_settings(new);
+        }
+        rebuild(&ui);
+    });
+
+    let (eng, h) = (engine.clone(), rt.clone());
+    state.on_refresh(move || {
+        let eng = eng.clone();
+        h.spawn(async move { eng.refresh().await });
+    });
+
+    let (eng, h, weak) = (engine.clone(), rt.clone(), ui.as_weak());
+    state.on_update_all(move || {
+        let fps = eng.update_candidates();
+        request_update(&weak, &eng, &h, fps);
+    });
+
+    let (eng, h, weak) = (engine.clone(), rt.clone(), ui.as_weak());
+    state.on_update(move |id| {
+        request_update(&weak, &eng, &h, vec![id.to_string()]);
+    });
+
+    let (eng, h) = (engine.clone(), rt.clone());
+    state.on_skip_version(move |id| {
+        let eng = eng.clone();
+        let id = id.to_string();
+        h.spawn(async move { eng.skip_version(id).await });
+    });
+
+    let (eng, h) = (engine.clone(), rt.clone());
+    state.on_set_ignored(move |id, ignored| {
+        let eng = eng.clone();
+        let id = id.to_string();
+        h.spawn(async move {
+            eng.modify_override(id, |o| o.policy = if ignored { UpdatePolicy::Ignore } else { UpdatePolicy::Inherit }).await
+        });
+    });
+
+    let (eng, h) = (engine.clone(), rt.clone());
+    state.on_set_auto(move |id, auto| {
+        let eng = eng.clone();
+        let id = id.to_string();
+        let global_auto = eng.settings().auto_update == AutoUpdate::Install;
+        h.spawn(async move {
+            eng.modify_override(id, |o| {
+                o.policy = match (auto, global_auto) {
+                    (true, true) | (false, false) => UpdatePolicy::Inherit,
+                    (true, false) => UpdatePolicy::Auto,
+                    (false, true) => UpdatePolicy::Manual,
+                }
+            })
+            .await
+        });
+    });
+
+    let (eng, weak) = (engine.clone(), ui.as_weak());
+    state.on_edit(move |id| {
+        let Some(ui) = weak.upgrade() else { return };
+        let Some(app) = eng.app(&id) else { return };
+        let es = ui.global::<EditState>();
+        write_form(&es, &edit::form_from(&app));
+        es.set_is_new(false);
+        es.set_id(id);
+        es.set_title(format!("Edit entry — {}", app.package.name).into());
+        es.set_detected(edit::detected_text(&app).into());
+        let can_pin = app.package.source == am_core::SourceKind::WinGet && !app.package.source_id.is_empty();
+        es.set_can_pin(can_pin);
+        es.set_pin_id(app.package.source_id.as_str().into());
+        es.set_open(true);
+    });
+
+    let weak = ui.as_weak();
+    state.on_add_github_app(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let es = ui.global::<EditState>();
+        write_form(&es, &edit::new_github_form());
+        es.set_is_new(true);
+        es.set_id(SharedString::new());
+        es.set_title("Add GitHub app".into());
+        es.set_detected("Track an app that is not found by the scan (for example a portable ZIP app) by its GitHub releases. To fix an installed app that was matched wrongly, use Edit entry on it instead.".into());
+        es.set_can_pin(false);
+        es.set_open(true);
+    });
+
+    let (eng, h, weak) = (engine.clone(), rt.clone(), ui.as_weak());
+    state.on_uninstall(move |id| {
+        let Some(ui) = weak.upgrade() else { return };
+        let Some(app) = eng.app(&id) else { return };
+        let custom = id.starts_with("github:");
+        let cs = ui.global::<ConfirmState>();
+        if custom {
+            cs.set_title(format!("Remove {} from the list?", app.name).into());
+            cs.set_text("App Manager stops tracking it. Files that were installed stay where they are.".into());
+            cs.set_action("Remove".into());
+        } else {
+            let how = match &app.target {
+                UpdateTarget::WinGet { id, detected: true } => format!("WinGet uninstalls {id} silently."),
+                _ => "The app's own uninstaller is started.".to_string(),
+            };
+            cs.set_title(format!("Uninstall {}?", app.name).into());
+            cs.set_text(how.into());
+            cs.set_action("Uninstall".into());
+        }
+        let (eng, h, id) = (eng.clone(), h.clone(), id.to_string());
+        with_ui(|u| {
+            u.confirm = Some(Box::new(move || {
+                if custom {
+                    eng.remove_custom(&id);
+                } else {
+                    h.spawn(async move { eng.uninstall(id).await });
+                }
+            }))
+        });
+        cs.set_open(true);
+    });
+
+    let (eng, weak) = (engine.clone(), ui.as_weak());
+    state.on_open_location(move |id| {
+        let Some(app) = eng.app(&id) else { return };
+        let item = to_item(&app, None);
+        if let Err(e) = open::that_detached(item.location.as_str())
+            && let Some(ui) = weak.upgrade() {
+                show_notice(&ui, &format!("Could not open {}: {e}", item.location), true);
+            }
+    });
+
+    let weak = ui.as_weak();
+    state.on_dismiss_notice(move || {
+        if let Some(ui) = weak.upgrade() {
+            ui.global::<AppState>().set_notice(SharedString::new());
+        }
+    });
+}
+
+fn wire_edit(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) {
+    let es = ui.global::<EditState>();
+
+    let (eng, h, weak) = (engine.clone(), rt.clone(), ui.as_weak());
+    es.on_save(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let es = ui.global::<EditState>();
+        let form = read_form(&es);
+        let id = es.get_id().to_string();
+        if es.get_is_new() {
+            let ov = match edit::override_from(&form, &Override::default(), "", None) {
+                Ok(ov) => ov,
+                Err(e) => return es.set_error(e.into()),
+            };
+            es.set_open(false);
+            let (eng, weak) = (eng.clone(), weak.clone());
+            h.spawn(async move {
+                let result = eng.add_github_app(form.name.clone(), ov).await;
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        match result {
+                            Ok(_) => show_notice(&ui, &format!("Added {}. Use Update to install the latest release.", form.name.trim()), false),
+                            Err(e) => show_notice(&ui, &format!("Could not add the app: {e:#}"), true),
+                        }
+                    }
+                });
+            });
+            return;
+        }
+        let Some(app) = eng.app(&id) else {
+            es.set_open(false);
+            return;
+        };
+        let pin_id = es.get_can_pin().then(|| app.package.source_id.clone());
+        match edit::override_from(&form, &app.over, &app.package.name, pin_id.as_deref()) {
+            Ok(ov) => {
+                es.set_open(false);
+                let eng = eng.clone();
+                h.spawn(async move { eng.save_override(id, ov).await });
+            }
+            Err(e) => es.set_error(e.into()),
+        }
+    });
+
+    let (eng, h, weak) = (engine.clone(), rt.clone(), ui.as_weak());
+    es.on_reset(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let es = ui.global::<EditState>();
+        let id = es.get_id().to_string();
+        es.set_open(false);
+        let eng = eng.clone();
+        h.spawn(async move {
+            eng.modify_override(id, |o| {
+                *o = Override { last_installed_version: o.last_installed_version.clone(), ..Override::default() };
+            })
+            .await
+        });
+    });
+
+    let (eng, h, weak) = (engine.clone(), rt.clone(), ui.as_weak());
+    es.on_check_release(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let es = ui.global::<EditState>();
+        let mut form = read_form(&es);
+        form.source_index = 3;
+        // Validate only the GitHub part.
+        form.version_index = 0;
+        if form.method_index == 3 && form.zip_target.trim().is_empty() {
+            form.zip_target = "-".into();
+        }
+        let binding = match edit::override_from(&form, &Override::default(), "", None) {
+            Ok(Override { binding: am_core::SourceBinding::GitHub(b), .. }) => b,
+            Ok(_) => return,
+            Err(e) => return es.set_preview(e.into()),
+        };
+        es.set_preview_busy(true);
+        es.set_preview("Checking…".into());
+        let (eng, weak) = (eng.clone(), weak.clone());
+        h.spawn(async move {
+            let text = match eng.preview_github(&binding).await {
+                Ok(t) => t,
+                Err(e) => format!("{e:#}"),
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade() {
+                    let es = ui.global::<EditState>();
+                    es.set_preview(text.into());
+                    es.set_preview_busy(false);
+                }
+            });
+        });
+    });
+
+    let weak = ui.as_weak();
+    es.on_browse_folder(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        if let Some(dir) = rfd::FileDialog::new().set_title("Install folder of the ZIP app").pick_folder() {
+            ui.global::<EditState>().set_zip_target(dir.display().to_string().into());
+        }
+    });
+
+    let weak = ui.as_weak();
+    es.on_browse_exe(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        if let Some(file) = rfd::FileDialog::new().set_title("Executable with the version").add_filter("Programs", &["exe", "dll"]).pick_file() {
+            ui.global::<EditState>().set_version_path(file.display().to_string().into());
+        }
+    });
+}
+
+fn wire_settings(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) {
+    let ss = ui.global::<SettingsState>();
+
+    let (eng, weak) = (engine.clone(), ui.as_weak());
+    ss.on_changed(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let new = read_settings(&ui, &eng.settings());
+        ui.invoke_apply_theme(theme_index(new.theme));
+        eng.save_settings(new);
+    });
+
+    let (eng, weak) = (engine.clone(), ui.as_weak());
+    ss.on_export_data(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let Some(path) = rfd::FileDialog::new().set_file_name("app-manager-entries.json").add_filter("JSON", &["json"]).save_file() else {
+            return;
+        };
+        match eng.export(&path) {
+            Ok(()) => show_notice(&ui, &format!("Saved to {}", path.display()), false),
+            Err(e) => show_notice(&ui, &format!("Export failed: {e:#}"), true),
+        }
+    });
+
+    let (eng, h, weak) = (engine.clone(), rt.clone(), ui.as_weak());
+    ss.on_import_data(move || {
+        let Some(path) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() else { return };
+        let (eng, weak) = (eng.clone(), weak.clone());
+        h.spawn(async move {
+            let result = eng.import(&path).await;
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade() {
+                    match result {
+                        Ok(n) => show_notice(&ui, &format!("Imported {n} entries."), false),
+                        Err(e) => show_notice(&ui, &format!("Import failed: {e:#}"), true),
+                    }
+                }
+            });
+        });
+    });
+
+    let eng = engine.clone();
+    ss.on_open_data_folder(move || {
+        let _ = open::that_detached(&eng.paths().data_dir);
+    });
+
+    let eng = engine.clone();
+    ss.on_clear_history(move || eng.clear_history());
+}
+
+
+/// Starts an update, first asking to close apps that are running.
+fn request_update(weak: &slint::Weak<MainWindow>, engine: &Arc<Engine>, rt: &tokio::runtime::Handle, fps: Vec<String>) {
+    if fps.is_empty() {
+        if let Some(ui) = weak.upgrade() {
+            show_notice(&ui, "Everything is up to date.", false);
+        }
+        return;
+    }
+    for fp in &fps {
+        with_ui(|u| u.busy.insert(fp.clone(), ("Checking whether it is running…".into(), -1.0)));
+        refresh_row(fp);
+    }
+    if let Some(ui) = weak.upgrade() {
+        update_status(&ui);
+    }
+    let (eng, h, weak) = (engine.clone(), rt.clone(), weak.clone());
+    rt.spawn(async move {
+        let check = { let eng = eng.clone(); let fps = fps.clone(); tokio::task::spawn_blocking(move || eng.running(&fps)) };
+        let running = check.await.unwrap_or_default();
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if running.is_empty() {
+                start_update(&ui, &eng, &h, fps, UpdateOptions::default());
+                return;
+            }
+            // Ask; the rows are not busy while the dialog is open.
+            for fp in &fps {
+                with_ui(|u| u.busy.remove(fp));
+                refresh_row(fp);
+            }
+            update_status(&ui);
+            let rs = ui.global::<RunningState>();
+            if running.len() == 1 {
+                let r = &running[0];
+                rs.set_title(format!("Close {} to update it?", r.name).into());
+            } else {
+                rs.set_title(format!("Close {} running apps to update them?", running.len()).into());
+            }
+            rs.set_text(
+                "Running apps are closed before their update. An app that does not close within a few seconds is ended, so save your work in it first. Updating a running app usually fails or only finishes after a restart."
+                    .into(),
+            );
+            let lines: Vec<String> = running.iter().map(|r| format!("{} — {}", r.name, r.summary())).collect();
+            rs.set_apps(lines.join("\n").into());
+            rs.set_can_skip(fps.len() > running.len());
+            let running_fps: Vec<String> = running.iter().map(|r| r.fingerprint.clone()).collect();
+            with_ui(|u| u.pending_update = Some((fps, running_fps)));
+            rs.set_open(true);
+        });
+    });
+}
+
+fn start_update(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle, fps: Vec<String>, options: UpdateOptions) {
+    if fps.is_empty() {
+        return;
+    }
+    for fp in &fps {
+        with_ui(|u| u.busy.insert(fp.clone(), ("Queued…".into(), -1.0)));
+        refresh_row(fp);
+    }
+    update_status(ui);
+    let eng = engine.clone();
+    rt.spawn(async move { eng.update_with(fps, options).await });
+}
+
+fn wire_running(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) {
+    let rs = ui.global::<RunningState>();
+
+    let (eng, h, weak) = (engine.clone(), rt.clone(), ui.as_weak());
+    rs.on_close_and_update(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let Some((all, running)) = with_ui(|u| u.pending_update.take()) else { return };
+        let reopen = ui.global::<RunningState>().get_reopen();
+        start_update(&ui, &eng, &h, all, UpdateOptions { close: running, reopen });
+    });
+
+    let (eng, h, weak) = (engine.clone(), rt.clone(), ui.as_weak());
+    rs.on_update_anyway(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let Some((all, _)) = with_ui(|u| u.pending_update.take()) else { return };
+        start_update(&ui, &eng, &h, all, UpdateOptions::default());
+    });
+
+    let (eng, h, weak) = (engine.clone(), rt.clone(), ui.as_weak());
+    rs.on_skip_running(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let Some((all, running)) = with_ui(|u| u.pending_update.take()) else { return };
+        let rest: Vec<String> = all.into_iter().filter(|fp| !running.contains(fp)).collect();
+        start_update(&ui, &eng, &h, rest, UpdateOptions::default());
+    });
+
+    rs.on_cancel(|| {
+        with_ui(|u| u.pending_update = None);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn view_mode_indices_roundtrip() {
+        for i in 0..4 {
+            assert_eq!(view_index(view_from_index(i)), i);
+        }
+    }
+}

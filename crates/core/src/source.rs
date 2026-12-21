@@ -1,0 +1,35 @@
+use crate::model::{Package, SourceKind};
+use async_trait::async_trait;
+use std::sync::Arc;
+
+/// Progress of a long-running operation.
+#[derive(Clone, Debug, Default)]
+pub struct Progress {
+    pub message: String,
+    /// 0.0 ..= 1.0 when known.
+    pub fraction: Option<f32>,
+}
+
+pub type ProgressFn = Arc<dyn Fn(Progress) + Send + Sync>;
+
+pub fn report(progress: &ProgressFn, message: impl Into<String>, fraction: Option<f32>) {
+    progress(Progress { message: message.into(), fraction });
+}
+
+/// A package manager that can list installed packages and update them by id.
+/// GitHub releases are handled separately because they attach to apps found
+/// by other scanners.
+#[async_trait]
+pub trait PackageSource: Send + Sync {
+    fn kind(&self) -> SourceKind;
+    /// Whether the package manager is installed and usable.
+    async fn is_available(&self) -> bool;
+    /// Installed packages, with `available_version` filled when the source
+    /// knows a newer version.
+    async fn list_installed(&self) -> anyhow::Result<Vec<Package>>;
+    /// Latest version of a package id, used when the user binds an app to an
+    /// id the source did not detect itself.
+    async fn latest_version(&self, id: &str) -> anyhow::Result<Option<String>>;
+    async fn update(&self, id: &str, progress: ProgressFn) -> anyhow::Result<()>;
+    async fn uninstall(&self, id: &str, progress: ProgressFn) -> anyhow::Result<()>;
+}
