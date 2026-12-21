@@ -93,13 +93,6 @@ component Sidebar inherits Rectangle {
             clicked => { AppState.page = "updates"; root.navigate(); }
         }
         NavButton {
-            icon: Icons.branch;
-            label: "GitHub apps";
-            badge: AppState.count-github;
-            selected: AppState.page == "github";
-            clicked => { AppState.page = "github"; root.navigate(); }
-        }
-        NavButton {
             icon: Icons.eye-off;
             label: "Ignored & hidden";
             badge: AppState.count-ignored;
@@ -115,6 +108,13 @@ component Sidebar inherits Rectangle {
             dimmed: !source.available;
             selected: AppState.page == source.page;
             clicked => { AppState.page = source.page; root.navigate(); }
+        }
+        NavButton {
+            icon: Icons.branch;
+            label: "GitHub";
+            badge: AppState.count-github;
+            selected: AppState.page == "github";
+            clicked => { AppState.page = "github"; root.navigate(); }
         }
         NavButton {
             icon: Icons.monitor;
