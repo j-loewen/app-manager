@@ -48,7 +48,9 @@ OutputBaseFilename=app-manager-{#AppVersion}-setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-; Closes a running App Manager before files are replaced.
+; Closes a running App Manager before files are replaced. App Manager hides
+; to the tray when asked to close, so PrepareToInstall and UninstallRun ask
+; it to exit with --quit first.
 CloseApplications=yes
 RestartApplications=no
 
@@ -68,8 +70,30 @@ Source: "{#RepoRoot}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{autoprograms}\App Manager"; Filename: "{app}\app-manager.exe"
 Name: "{autodesktop}\App Manager"; Filename: "{app}\app-manager.exe"; Tasks: desktopicon
 
+[Registry]
+; Created by "Start with Windows" in the app's settings; removed on uninstall.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "AppManager"; Flags: uninsdeletevalue dontcreatekey
+
+[UninstallRun]
+Filename: "{app}\app-manager.exe"; Parameters: "--quit"; Flags: runhidden waituntilterminated; RunOnceId: "QuitAppManager"
+
 [Run]
 Filename: "{app}\app-manager.exe"; Description: "{cm:LaunchProgram,App Manager}"; Flags: nowait postinstall skipifsilent
 
 ; Settings, database and corrections in %LOCALAPPDATA%\AppManager are kept on
 ; uninstall, so a reinstall picks them up again.
+
+[Code]
+// Asks a running App Manager to exit before its files are replaced. Only
+// versions that write the instance file know --quit; an older one would
+// open a window instead, so it is left to CloseApplications.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Exe: String;
+  Code: Integer;
+begin
+  Exe := ExpandConstant('{app}\app-manager.exe');
+  if FileExists(Exe) and FileExists(ExpandConstant('{localappdata}\AppManager\data\instance')) then
+    Exec(Exe, '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Result := '';
+end;

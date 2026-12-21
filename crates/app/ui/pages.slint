@@ -147,7 +147,35 @@ export component SettingsPage inherits ScrollView {
                 Rectangle { horizontal-stretch: 1; }
             }
             Hint {
-                text: "Apps set to \"Automatic\" in Edit entry are updated on every scheduled check, even when this is set to show only. Installs only happen while App Manager is running.";
+                text: "Apps set to \"Automatic\" in Edit entry are updated on every scheduled check, even when this is set to show only. Checks and installs only happen while App Manager is running, also when it is in the tray.";
+            }
+        }
+
+        if SettingsState.desktop-supported: Section {
+            title: "Background";
+            FormRow {
+                label: "Close button";
+                Switch {
+                    text: "Keep running in the tray, so scheduled checks go on";
+                    checked <=> SettingsState.close-to-tray;
+                    toggled => { SettingsState.changed(); }
+                }
+            }
+            FormRow {
+                label: "Start with Windows";
+                Switch {
+                    text: "Start in the tray when I sign in";
+                    checked <=> SettingsState.autostart;
+                    toggled => { SettingsState.autostart-toggled(self.checked); }
+                }
+            }
+            FormRow {
+                label: "Notifications";
+                Switch {
+                    text: "Tell me about new updates and automatic installs";
+                    checked <=> SettingsState.notifications;
+                    toggled => { SettingsState.changed(); }
+                }
             }
         }
 

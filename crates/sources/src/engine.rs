@@ -59,6 +59,24 @@ pub struct SourceStatus {
 
 pub type EventSink = Arc<dyn Fn(Event) + Send + Sync>;
 
+/// Outcome of an update run, by app name.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UpdateReport {
+    pub updated: Vec<String>,
+    /// Installed, but the app still reports the old version until restarted.
+    pub pending: Vec<String>,
+    pub failed: Vec<String>,
+}
+
+/// What a scheduled check found and did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CheckReport {
+    /// Updates still available afterwards: (fingerprint, name, version).
+    pub available: Vec<(String, String, String)>,
+    /// Automatic updates that ran.
+    pub auto: UpdateReport,
+}
+
 /// What to do with running apps during an update.
 #[derive(Clone, Debug, Default)]
 pub struct UpdateOptions {
@@ -521,7 +539,7 @@ impl Engine {
 
     /// The scheduled check: refresh, then install updates of apps set to
     /// update automatically.
-    pub async fn scheduled_check(self: &Arc<Self>) {
+    pub async fn scheduled_check(self: &Arc<Self>) -> CheckReport {
         let _guard = self.op.lock().await;
         self.refresh_locked().await;
         let auto: Vec<String> = self
@@ -557,9 +575,22 @@ impl Engine {
                 format!("These updates need administrator approval; update them from the list: {}.", names.join(", ")),
             );
         }
-        if !auto.is_empty() {
-            self.update_locked(&auto, "auto-update", &UpdateOptions::default()).await;
-        }
+        let auto = if auto.is_empty() {
+            UpdateReport::default()
+        } else {
+            self.update_locked(&auto, "auto-update", &UpdateOptions::default()).await
+        };
+        let available = self
+            .state()
+            .apps
+            .iter()
+            .filter(|a| a.has_update)
+            .map(|a| {
+                let version = a.available_version.clone().unwrap_or_default();
+                (a.package.fingerprint.clone(), a.name.clone(), version)
+            })
+            .collect();
+        CheckReport { available, auto }
     }
 
     /// The apps among `fingerprints` that have processes running.
@@ -626,9 +657,15 @@ impl Engine {
         self.update(fps).await;
     }
 
-    async fn update_locked(self: &Arc<Self>, fingerprints: &[String], action: &str, options: &UpdateOptions) {
+    async fn update_locked(
+        self: &Arc<Self>,
+        fingerprints: &[String],
+        action: &str,
+        options: &UpdateOptions,
+    ) -> UpdateReport {
+        let mut report = UpdateReport::default();
         let mut done: Vec<(ResolvedApp, String)> = Vec::new();
-        let mut failed = Vec::new();
+        let mut failed: Vec<(String, String)> = Vec::new();
         let mut to_reopen: Vec<std::path::PathBuf> = Vec::new();
         let apps: Vec<ResolvedApp> = fingerprints.iter().filter_map(|fp| self.app(fp)).collect();
         for app in &apps {
@@ -726,6 +763,7 @@ impl Engine {
                 pending.push(app.name.clone());
             } else {
                 self.add_history(app, action, version, true, "");
+                report.updated.push(app.name.clone());
                 ok += 1;
             }
         }
@@ -747,7 +785,8 @@ impl Engine {
             parts.push(format!("Restart {} to finish the update.", pending.join(", ")));
         }
         if !failed.is_empty() {
-            parts.push(format!("{} update(s) failed — {}", failed.len(), failed.join("; ")));
+            let list: Vec<String> = failed.iter().map(|(name, message)| format!("{name}: {message}")).collect();
+            parts.push(format!("{} update(s) failed — {}", failed.len(), list.join("; ")));
         }
         if !reopen_errors.is_empty() {
             parts.push(format!("Could not start again: {}.", reopen_errors.join("; ")));
@@ -755,6 +794,9 @@ impl Engine {
         if !parts.is_empty() {
             self.notice(!failed.is_empty(), parts.join(" "));
         }
+        report.pending = pending;
+        report.failed = failed.into_iter().map(|(name, _)| name).collect();
+        report
     }
 
     /// Closes the app first when the user asked for it, and remembers what to
@@ -780,9 +822,9 @@ impl Engine {
         Ok(())
     }
 
-    fn record_failure(&self, app: &ResolvedApp, action: &str, message: &str, failed: &mut Vec<String>) {
+    fn record_failure(&self, app: &ResolvedApp, action: &str, message: &str, failed: &mut Vec<(String, String)>) {
         self.add_history(app, action, &app.available_version.clone().unwrap_or_default(), false, message);
-        failed.push(format!("{}: {message}", app.name));
+        failed.push((app.name.clone(), message.to_string()));
     }
 
     fn add_history(&self, app: &ResolvedApp, action: &str, to: &str, success: bool, message: &str) {
