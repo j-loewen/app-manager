@@ -1,0 +1,14 @@
+# Renders crates/app/ui/app-icon.svg into the exe icon and the MSIX logos.
+# Not part of the main workspace; run it after changing the SVG:
+#   cargo run --manifest-path packaging/icons/Cargo.toml
+[package]
+name = "icons"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+resvg = "0.51"
+ico = "0.6"

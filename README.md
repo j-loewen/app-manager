@@ -39,16 +39,36 @@ Before an update, App Manager looks for the app's running processes: executables
 
 ## Status
 
-Phase 1 (shell, themes, views) and phase 2 (WinGet, registry, GitHub, overrides, manual and automatic updates, history) are implemented. Next: Scoop, Chocolatey, cargo/npm/pip (phase 3), then Linux sources (phase 4), then tray, notifications, app icons and packaging (phase 5).
+Phase 1 (shell, themes, views) and phase 2 (WinGet, registry, GitHub, overrides, manual and automatic updates, history) are implemented. Next: Scoop, Chocolatey, cargo/npm/pip (phase 3), then Linux sources (phase 4), then tray, notifications, app icons and self-update (phase 5). Windows packages (ZIP, installer, MSIX) are built on every release.
+
+## Install
+
+Each [release](https://github.com/j-loewen/app-manager/releases) has three Windows packages (x64, Windows 10 or later). All three use the same data folder, `%LOCALAPPDATA%\AppManager`, so you can switch between them without losing settings or corrections.
+
+| Package | How to install |
+|---|---|
+| `app-manager-<version>-setup.exe` | Run it. Installs for your user without an admin prompt; choose "all users" on the first page to install system-wide. Silent: `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`. |
+| `app-manager-<version>-windows-x64.zip` | Portable: unzip anywhere and run `app-manager.exe`. |
+| `app-manager-<version>-x64.msix` | Signed with a self-signed certificate. Trust `app-manager.cer` from the same release once, then double-click the MSIX. |
+
+Trusting the certificate needs an admin PowerShell. Do it once; later releases are signed with the same certificate:
+
+```powershell
+Import-Certificate -FilePath app-manager.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
+```
+
+`SHA256SUMS` lists the checksums of all files.
 
 ## Releases
 
-Pushing a tag `v<version>` that matches the version in `Cargo.toml` runs the tests and publishes `app-manager.exe` and a `SHA256SUMS` file as a GitHub release. Tags with a suffix, such as `v0.2.0-rc.1`, become prereleases.
+Pushing a tag `v<version>` that matches the version in `Cargo.toml` runs the tests, builds the packages above with [packaging/windows/package.ps1](packaging/windows/package.ps1) and publishes them as a GitHub release. Tags with a suffix, such as `v0.2.0-rc.1`, become prereleases.
 
 ```sh
 git tag v0.1.0
 git push origin v0.1.0
 ```
+
+The MSIX is signed with the certificate in the repository secrets `MSIX_CERT_PFX_BASE64` (the `.pfx`, base64) and `MSIX_CERT_PASSWORD`. To package locally, build the release, then run `./packaging/windows/package.ps1` (needs Inno Setup and the Windows SDK; add `-CertPfx <file>` with `$env:MSIX_CERT_PASSWORD` to sign the MSIX). After changing `crates/app/ui/app-icon.svg`, regenerate the exe icon and the MSIX logos with `cargo run --manifest-path packaging/icons/Cargo.toml`.
 
 ## License
 

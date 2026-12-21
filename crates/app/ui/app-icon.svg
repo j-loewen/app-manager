@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- App Manager icon: a 2x2 grid of apps inside a pair of update arrows.
+       Source for the window icon, the exe icon and the MSIX logos
+       (regenerate those with packaging/icons). -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3b82f6"/>
+      <stop offset="1" stop-color="#1d4ed8"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#bg)"/>
+  <g fill="none" stroke="#ffffff" stroke-width="16">
+    <path d="M52.82 100.64 A80 80 0 0 1 189.28 76.58"/>
+    <path d="M203.18 155.36 A80 80 0 0 1 66.72 179.42"/>
+  </g>
+  <g fill="#ffffff">
+    <path d="M200.85 90.37 L201.54 66.30 L177.02 86.86 Z"/>
+    <path d="M55.15 165.63 L54.46 189.70 L78.98 169.14 Z"/>
+    <rect x="93" y="93" width="30" height="30" rx="7"/>
+    <rect x="133" y="93" width="30" height="30" rx="7"/>
+    <rect x="93" y="133" width="30" height="30" rx="7"/>
+    <rect x="133" y="133" width="30" height="30" rx="7" fill-opacity="0.6"/>
+  </g>
+</svg>
