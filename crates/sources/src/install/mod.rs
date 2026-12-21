@@ -27,7 +27,8 @@ pub async fn download(
     let safe_name: String = file_name.chars().map(|c| if r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
     let dest = dir.join(&safe_name);
     let part = dir.join(format!("{safe_name}.part"));
-    let mut resp = http.get(url).send().await?.error_for_status().with_context(|| format!("download of {file_name} failed"))?;
+    let mut resp =
+        http.get(url).send().await?.error_for_status().with_context(|| format!("download of {file_name} failed"))?;
     let total = resp.content_length();
     let mut file = tokio::fs::File::create(&part).await?;
     let mut done: u64 = 0;
@@ -91,9 +92,11 @@ pub fn parse_sha256sums(text: &str, file_name: &str) -> Option<String> {
         // BSD style: SHA256 (file) = hash
         if let Some(inner) = line.strip_prefix("SHA256 (") {
             if let Some((name, hash)) = inner.split_once(") = ")
-                && name == file_name && is_hash(hash.trim()) {
-                    return Some(hash.trim().to_ascii_lowercase());
-                }
+                && name == file_name
+                && is_hash(hash.trim())
+            {
+                return Some(hash.trim().to_ascii_lowercase());
+            }
             continue;
         }
         match rest {
@@ -130,7 +133,12 @@ pub async fn install(file: &Path, method: &InstallMethod, progress: &ProgressFn)
                 "$ErrorActionPreference='Stop'; Add-AppxPackage -Path {} -ForceApplicationShutdown -ForceUpdateFromAnyVersion",
                 ps_quote(&file.display().to_string())
             );
-            let out = process::run("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", &script], INSTALL_TIMEOUT).await?;
+            let out = process::run(
+                "powershell.exe",
+                &["-NoProfile", "-NonInteractive", "-Command", &script],
+                INSTALL_TIMEOUT,
+            )
+            .await?;
             anyhow::ensure!(out.success(), "MSIX install failed: {}", out.tail(3));
             Ok(())
         }
@@ -154,7 +162,9 @@ async fn run_installer(program: &Path, args: &[String], elevate: bool) -> anyhow
         cmd.args(args).kill_on_drop(true);
         match cmd.spawn() {
             Ok(mut child) => {
-                let status = tokio::time::timeout(INSTALL_TIMEOUT, child.wait()).await.context("the installer did not finish in time")??;
+                let status = tokio::time::timeout(INSTALL_TIMEOUT, child.wait())
+                    .await
+                    .context("the installer did not finish in time")??;
                 let code = status.code().unwrap_or(-1);
                 anyhow::ensure!(is_success(code), "the installer failed with exit code {code}");
                 return Ok(());
@@ -169,11 +179,8 @@ async fn run_installer(program: &Path, args: &[String], elevate: bool) -> anyhow
 
 /// Starts a program through UAC and waits for it.
 async fn run_elevated(program: &Path, args: &[String]) -> anyhow::Result<()> {
-    let arg_list = args
-        .iter()
-        .map(|a| if a.contains(' ') { format!("\"{a}\"") } else { a.clone() })
-        .collect::<Vec<_>>()
-        .join(" ");
+    let arg_list =
+        args.iter().map(|a| if a.contains(' ') { format!("\"{a}\"") } else { a.clone() }).collect::<Vec<_>>().join(" ");
     let mut script = format!(
         "$ErrorActionPreference='Stop'; $p = Start-Process -FilePath {} -Verb RunAs -Wait -PassThru",
         ps_quote(&program.display().to_string())
@@ -182,7 +189,8 @@ async fn run_elevated(program: &Path, args: &[String]) -> anyhow::Result<()> {
         script.push_str(&format!(" -ArgumentList {}", ps_quote(&arg_list)));
     }
     script.push_str("; exit $p.ExitCode");
-    let out = process::run("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", &script], INSTALL_TIMEOUT).await?;
+    let out = process::run("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", &script], INSTALL_TIMEOUT)
+        .await?;
     match out.code {
         Some(c) if is_success(c) => Ok(()),
         Some(1) if out.stderr.contains("canceled") || out.stderr.contains("cancelled") => {
@@ -201,7 +209,12 @@ pub async fn file_version(path: &Path) -> anyhow::Result<Option<String>> {
         "$v = (Get-Item -LiteralPath {}).VersionInfo; if ($v.ProductVersion) {{ $v.ProductVersion }} else {{ $v.FileVersion }}",
         ps_quote(&path.display().to_string())
     );
-    let out = process::run("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", &script], Duration::from_secs(30)).await?;
+    let out = process::run(
+        "powershell.exe",
+        &["-NoProfile", "-NonInteractive", "-Command", &script],
+        Duration::from_secs(30),
+    )
+    .await?;
     Ok(out.success().then(|| out.stdout.trim().to_string()).filter(|v| !v.is_empty()))
 }
 
@@ -227,7 +240,10 @@ mod tests {
     #[test]
     fn sha256sums_formats() {
         let text = format!("{H1}  magpie-0.6.0.apk\n{H2} *magpie-0.6.0-setup.exe\n");
-        assert_eq!(parse_sha256sums(&text, "magpie-0.6.0-setup.exe").as_deref(), Some(H2.to_ascii_lowercase().as_str()));
+        assert_eq!(
+            parse_sha256sums(&text, "magpie-0.6.0-setup.exe").as_deref(),
+            Some(H2.to_ascii_lowercase().as_str())
+        );
         assert_eq!(parse_sha256sums(&text, "missing.exe"), None);
         assert_eq!(parse_sha256sums(&format!("{H1}\n"), "anything.zip").as_deref(), Some(H1));
         assert_eq!(parse_sha256sums(&format!("{H1}  dist/tool.zip\n"), "tool.zip").as_deref(), Some(H1));

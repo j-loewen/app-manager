@@ -27,7 +27,8 @@ fn scan_hive(hive: &RegKey, flags: u32, scope: &str, out: &mut Vec<Package>) {
         let Ok(key) = root.open_subkey_with_flags(&key_name, KEY_READ | flags) else {
             continue;
         };
-        let s = |name: &str| key.get_value::<String, _>(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let s =
+            |name: &str| key.get_value::<String, _>(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
         let Some(name) = s("DisplayName") else { continue };
         // Hidden components, updates and patches are not apps.
         if key.get_value::<u32, _>("SystemComponent").unwrap_or(0) == 1
@@ -69,7 +70,10 @@ mod tests {
     #[test]
     fn clean_paths() {
         assert_eq!(clean_path(r#""C:\App\app.exe",0"#), Some(PathBuf::from(r"C:\App\app.exe")));
-        assert_eq!(clean_path(r#""C:\Users\x\AppData\Local\Magpie""#), Some(PathBuf::from(r"C:\Users\x\AppData\Local\Magpie")));
+        assert_eq!(
+            clean_path(r#""C:\Users\x\AppData\Local\Magpie""#),
+            Some(PathBuf::from(r"C:\Users\x\AppData\Local\Magpie"))
+        );
         assert_eq!(clean_path(r"C:\a,b\x.exe,-101"), Some(PathBuf::from(r"C:\a,b\x.exe")));
         assert_eq!(clean_path("  "), None);
     }

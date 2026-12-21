@@ -178,7 +178,12 @@ mod tests {
             app("Alpha", SourceKind::Local, None, Override::default()),
             app("beta", SourceKind::WinGet, None, Override::default()),
             app("Hidden", SourceKind::WinGet, Some("2.0"), Override { hidden: true, ..Default::default() }),
-            app("Ignored", SourceKind::WinGet, Some("2.0"), Override { policy: UpdatePolicy::Ignore, ..Default::default() }),
+            app(
+                "Ignored",
+                SourceKind::WinGet,
+                Some("2.0"),
+                Override { policy: UpdatePolicy::Ignore, ..Default::default() },
+            ),
         ]
     }
 
@@ -192,8 +197,14 @@ mod tests {
     fn pages_search_and_sort() {
         let apps = sample();
         let names = |idx: Vec<usize>| idx.into_iter().map(|i| apps[i].name.clone()).collect::<Vec<_>>();
-        assert_eq!(names(select(&apps, Page::Installed, "", SortMode::UpdatesFirst, false)), ["zeta", "Alpha", "beta", "Ignored"]);
-        assert_eq!(names(select(&apps, Page::Installed, "", SortMode::Name, false)), ["Alpha", "beta", "Ignored", "zeta"]);
+        assert_eq!(
+            names(select(&apps, Page::Installed, "", SortMode::UpdatesFirst, false)),
+            ["zeta", "Alpha", "beta", "Ignored"]
+        );
+        assert_eq!(
+            names(select(&apps, Page::Installed, "", SortMode::Name, false)),
+            ["Alpha", "beta", "Ignored", "zeta"]
+        );
         assert_eq!(names(select(&apps, Page::Updates, "", SortMode::Name, false)), ["zeta"]);
         assert_eq!(names(select(&apps, Page::Ignored, "", SortMode::Name, false)), ["Hidden", "Ignored"]);
         assert_eq!(names(select(&apps, Page::Local, "", SortMode::Name, false)), ["Alpha"]);

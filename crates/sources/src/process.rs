@@ -20,11 +20,8 @@ impl CmdOutput {
     /// The last non-empty lines of the output, for error messages.
     pub fn tail(&self, lines: usize) -> String {
         let text = if self.stderr.trim().is_empty() { &self.stdout } else { &self.stderr };
-        let all: Vec<&str> = text
-            .split(['\n', '\r'])
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !is_spinner(l))
-            .collect();
+        let all: Vec<&str> =
+            text.split(['\n', '\r']).map(str::trim).filter(|l| !l.is_empty() && !is_spinner(l)).collect();
         all[all.len().saturating_sub(lines)..].join(" · ")
     }
 }
@@ -170,7 +167,8 @@ mod tests {
 
     #[test]
     fn tail_skips_spinners() {
-        let out = CmdOutput { code: Some(1), stdout: "a\r\n-\r\\\r\nInstaller failed\r\n".into(), stderr: String::new() };
+        let out =
+            CmdOutput { code: Some(1), stdout: "a\r\n-\r\\\r\nInstaller failed\r\n".into(), stderr: String::new() };
         assert_eq!(out.tail(2), "a · Installer failed");
     }
 }

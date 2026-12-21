@@ -1,6 +1,8 @@
 //! Moves an app's override into the Edit entry form and back.
 
-use am_core::{GithubBinding, InstallMethod, Override, ResolvedApp, SourceBinding, SourceKind, UpdatePolicy, VersionDetection};
+use am_core::{
+    GithubBinding, InstallMethod, Override, ResolvedApp, SourceBinding, SourceKind, UpdatePolicy, VersionDetection,
+};
 
 /// The form's fields, independent of Slint.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -34,7 +36,11 @@ pub fn detected_text(app: &ResolvedApp) -> String {
         other => format!("{} package {}", other.label(), p.source_id),
     };
     let available = p.available_version.as_deref().map(|v| format!(" (offers {v})")).unwrap_or_default();
-    let version = if p.installed_version.is_empty() { "unknown version".to_string() } else { format!("version {}", p.installed_version) };
+    let version = if p.installed_version.is_empty() {
+        "unknown version".to_string()
+    } else {
+        format!("version {}", p.installed_version)
+    };
     format!("Found as \"{}\", {version} — {source}{available}.  Id: {}", p.name, p.fingerprint)
 }
 
@@ -115,7 +121,12 @@ pub fn new_github_form() -> Form {
 /// Builds the override from the form, keeping what the form does not show
 /// (skipped version, last installed version). `original_name` is the
 /// scanned name: the same name is not stored as an override.
-pub fn override_from(form: &Form, base: &Override, original_name: &str, pin_id: Option<&str>) -> Result<Override, String> {
+pub fn override_from(
+    form: &Form,
+    base: &Override,
+    original_name: &str,
+    pin_id: Option<&str>,
+) -> Result<Override, String> {
     let binding = match form.source_index {
         1 => SourceBinding::Unlinked,
         2 => {
@@ -135,7 +146,13 @@ pub fn override_from(form: &Form, base: &Override, original_name: &str, pin_id: 
                     }
                     InstallMethod::Zip {
                         target_dir: form.zip_target.trim().to_string(),
-                        keep: form.zip_keep.split([',', ';']).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect(),
+                        keep: form
+                            .zip_keep
+                            .split([',', ';'])
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(String::from)
+                            .collect(),
                     }
                 }
                 _ => InstallMethod::Exe { args: form.installer_args.trim().to_string() },
@@ -160,15 +177,18 @@ pub fn override_from(form: &Form, base: &Override, original_name: &str, pin_id: 
     };
     let version_detection = match form.version_index {
         1 => VersionDetection::LastInstalled,
-        2 if form.version_path.trim().is_empty() => return Err("Choose the executable to read the version from.".into()),
+        2 if form.version_path.trim().is_empty() => {
+            return Err("Choose the executable to read the version from.".into());
+        }
         2 => VersionDetection::FileVersion { path: form.version_path.trim().to_string() },
         3 if form.version_path.trim().is_empty() => return Err("Enter the command that prints the version.".into()),
         3 => {
             let regex = form.version_regex.trim().to_string();
             if !regex.is_empty()
-                && let Err(e) = regex::Regex::new(&regex) {
-                    return Err(format!("The version regex is not valid: {e}"));
-                }
+                && let Err(e) = regex::Regex::new(&regex)
+            {
+                return Err(format!("The version regex is not valid: {e}"));
+            }
             VersionDetection::Command { command: form.version_path.trim().to_string(), regex }
         }
         _ => VersionDetection::Auto,
@@ -254,7 +274,10 @@ mod tests {
         let ov = override_from(&f, &base, "", None).unwrap();
         assert_eq!(ov.version_detection, VersionDetection::LastInstalled);
         let SourceBinding::GitHub(b) = ov.binding else { panic!() };
-        assert_eq!(b.method, InstallMethod::Zip { target_dir: "C:/Tools/B".into(), keep: vec!["config/*".into(), "*.ini".into()] });
+        assert_eq!(
+            b.method,
+            InstallMethod::Zip { target_dir: "C:/Tools/B".into(), keep: vec!["config/*".into(), "*.ini".into()] }
+        );
 
         let f = Form { source_index: 2, ..Default::default() };
         assert!(override_from(&f, &base, "", None).is_err(), "winget id missing");
@@ -264,7 +287,11 @@ mod tests {
 
     #[test]
     fn keeps_hidden_state() {
-        let base = Override { skipped_version: Some("2".into()), last_installed_version: Some("1".into()), ..Default::default() };
+        let base = Override {
+            skipped_version: Some("2".into()),
+            last_installed_version: Some("1".into()),
+            ..Default::default()
+        };
         let f = Form { name: "Renamed".into(), policy_index: 3, ..Default::default() };
         let ov = override_from(&f, &base, "Orig", Some("X.Y")).unwrap();
         assert_eq!(ov.name.as_deref(), Some("Renamed"));

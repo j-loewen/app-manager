@@ -91,9 +91,10 @@ impl GithubClient {
         let resp = req.send().await.with_context(|| format!("could not reach GitHub for {owner}/{repo}"))?;
         let status = resp.status();
         if status == reqwest::StatusCode::NOT_MODIFIED
-            && let Some((_, releases)) = cached {
-                return Ok(releases);
-            }
+            && let Some((_, releases)) = cached
+        {
+            return Ok(releases);
+        }
         if status == reqwest::StatusCode::NOT_FOUND {
             anyhow::bail!("GitHub repo {owner}/{repo} not found (or it is private and no token is set)");
         }
@@ -141,7 +142,12 @@ fn extensions(method: &InstallMethod) -> &'static [&'static str] {
 
 fn is_checksum_file(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
-    n.ends_with(".sha256") || n.ends_with(".sha256sum") || n.ends_with(".sig") || n.ends_with(".asc") || n.contains("sha256sums") || n.contains("checksums")
+    n.ends_with(".sha256")
+        || n.ends_with(".sha256sum")
+        || n.ends_with(".sig")
+        || n.ends_with(".asc")
+        || n.contains("sha256sums")
+        || n.contains("checksums")
 }
 
 pub type Matcher = Box<dyn Fn(&str) -> bool + Send + Sync>;
@@ -153,7 +159,8 @@ pub fn pattern_matcher(pattern: &str) -> anyhow::Result<Matcher> {
         let re = regex::RegexBuilder::new(re).case_insensitive(true).build()?;
         return Ok(Box::new(move |s| re.is_match(s)));
     }
-    let glob = globset::GlobBuilder::new(pattern).case_insensitive(true).literal_separator(false).build()?.compile_matcher();
+    let glob =
+        globset::GlobBuilder::new(pattern).case_insensitive(true).literal_separator(false).build()?.compile_matcher();
     Ok(Box::new(move |s| glob.is_match(s)))
 }
 
@@ -163,12 +170,28 @@ fn auto_score(name: &str) -> i32 {
     let n = name.to_ascii_lowercase();
     let mut score = 0;
     let arm = ["arm64", "aarch64"].iter().any(|a| n.contains(a));
-    let x86_only = ["x86", "win32", "i686", "ia32"].iter().any(|a| n.contains(a)) && !n.contains("x86_64") && !n.contains("x86-64");
+    let x86_only = ["x86", "win32", "i686", "ia32"].iter().any(|a| n.contains(a))
+        && !n.contains("x86_64")
+        && !n.contains("x86-64");
     let x64 = ["x64", "x86_64", "x86-64", "amd64", "win64"].iter().any(|a| n.contains(a));
     if cfg!(target_arch = "aarch64") {
-        score += if arm { 30 } else if x64 { 10 } else { 0 };
+        score += if arm {
+            30
+        } else if x64 {
+            10
+        } else {
+            0
+        };
     } else {
-        score += if arm { -50 } else if x64 { 20 } else if x86_only { -10 } else { 0 };
+        score += if arm {
+            -50
+        } else if x64 {
+            20
+        } else if x86_only {
+            -10
+        } else {
+            0
+        };
     }
     if ["setup", "installer", "install"].iter().any(|w| n.contains(w)) {
         score += 10;
@@ -204,16 +227,15 @@ pub fn pick_asset<'a>(release: &'a Release, binding: &GithubBinding) -> anyhow::
 /// A checksum file in the release that covers `asset`, if any.
 pub fn checksum_asset<'a>(release: &'a Release, asset: &Asset) -> Option<&'a Asset> {
     let own = [format!("{}.sha256", asset.name), format!("{}.sha256sum", asset.name)];
-    release
-        .assets
-        .iter()
-        .find(|a| own.iter().any(|o| a.name.eq_ignore_ascii_case(o)))
-        .or_else(|| {
-            release.assets.iter().find(|a| {
-                let n = a.name.to_ascii_lowercase();
-                n.contains("sha256sums") || n == "checksums.txt" || n.ends_with("_checksums.txt") || n.ends_with("-checksums.txt")
-            })
+    release.assets.iter().find(|a| own.iter().any(|o| a.name.eq_ignore_ascii_case(o))).or_else(|| {
+        release.assets.iter().find(|a| {
+            let n = a.name.to_ascii_lowercase();
+            n.contains("sha256sums")
+                || n == "checksums.txt"
+                || n.ends_with("_checksums.txt")
+                || n.ends_with("-checksums.txt")
         })
+    })
 }
 
 #[cfg(test)]
@@ -246,7 +268,11 @@ mod tests {
     #[test]
     fn magpie_release_assets() {
         let r = release("v0.6.0", false, &["magpie-0.6.0-setup.exe", "magpie-0.6.0.apk", "SHA256SUMS"]);
-        let b = GithubBinding { repo: "j-loewen/magpie".into(), asset_pattern: "magpie-*-setup.exe".into(), ..Default::default() };
+        let b = GithubBinding {
+            repo: "j-loewen/magpie".into(),
+            asset_pattern: "magpie-*-setup.exe".into(),
+            ..Default::default()
+        };
         let a = pick_asset(&r, &b).unwrap().unwrap();
         assert_eq!(a.name, "magpie-0.6.0-setup.exe");
         assert_eq!(checksum_asset(&r, a).unwrap().name, "SHA256SUMS");
@@ -261,7 +287,13 @@ mod tests {
         let r = release(
             "1.0",
             false,
-            &["tool-1.0-arm64.zip", "tool-1.0-x64.zip", "tool-1.0-linux-x64.zip", "tool-1.0-x86.zip", "tool-1.0-x64.zip.sha256"],
+            &[
+                "tool-1.0-arm64.zip",
+                "tool-1.0-x64.zip",
+                "tool-1.0-linux-x64.zip",
+                "tool-1.0-x86.zip",
+                "tool-1.0-x64.zip.sha256",
+            ],
         );
         let b = GithubBinding {
             repo: "a/tool".into(),
@@ -280,7 +312,11 @@ mod tests {
     #[test]
     fn regex_pattern_and_no_match() {
         let r = release("1.0", false, &["App-Setup-1.0.exe", "App-1.0.msi"]);
-        let b = GithubBinding { repo: "a/b".into(), asset_pattern: r"re:^app-setup-[\d.]+\.exe$".into(), ..Default::default() };
+        let b = GithubBinding {
+            repo: "a/b".into(),
+            asset_pattern: r"re:^app-setup-[\d.]+\.exe$".into(),
+            ..Default::default()
+        };
         assert_eq!(pick_asset(&r, &b).unwrap().unwrap().name, "App-Setup-1.0.exe");
         let none = GithubBinding { repo: "a/b".into(), asset_pattern: "*.dmg".into(), ..Default::default() };
         assert!(pick_asset(&r, &none).unwrap().is_none());
