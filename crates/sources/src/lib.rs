@@ -1,0 +1,25 @@
+//! Package sources, installers and the update engine of App Manager.
+
+#[cfg(windows)]
+pub mod arp;
+pub mod engine;
+pub mod github;
+pub mod install;
+pub mod merge;
+pub mod process;
+pub mod running;
+pub mod winget;
+
+pub use engine::{Engine, Event, UpdateOptions};
+
+/// reqwest is built without a default TLS crypto provider (to avoid the
+/// aws-lc C toolchain); install `ring` once per process.
+pub fn install_crypto_provider() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // Deprecated only for lacking post-quantum key exchange; classic
+        // TLS 1.3 is what GitHub's endpoints need.
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}

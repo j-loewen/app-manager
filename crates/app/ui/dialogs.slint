@@ -1,0 +1,371 @@
+import { Button, CheckBox, ComboBox, LineEdit, ScrollView, Spinner, Palette } from "std-widgets.slint";
+import { ConfirmState, EditState, Icons, RunningState, Theme } from "globals.slint";
+import { FormRow, Hint, IconButton, Panel } from "controls.slint";
+
+/// Dims the window and swallows clicks behind a dialog.
+component Scrim inherits Rectangle {
+    background: #00000066;
+    TouchArea { }
+}
+
+component SectionTitle inherits Text {
+    font-weight: 600;
+    font-size: 13px;
+    color: Theme.text;
+    height: self.preferred-height + 6px;
+    vertical-alignment: bottom;
+}
+
+/// Edit entry / Add GitHub app.
+export component EditDialog inherits Scrim {
+    property <bool> github: EditState.is-new || EditState.source-index == 3;
+
+    Panel {
+        width: min(640px, parent.width - 48px);
+        height: min(720px, parent.height - 48px);
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: EditState.title;
+                    font-size: 20px;
+                    font-weight: 600;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                IconButton {
+                    icon: Icons.close;
+                    tooltip: "Close";
+                    clicked => { EditState.open = false; }
+                }
+            }
+            if EditState.detected != "": Text {
+                text: EditState.detected;
+                color: Theme.text-secondary;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    padding-right: 14px;
+                    spacing: 10px;
+                    alignment: start;
+
+                    FormRow {
+                        label: "Display name";
+                        LineEdit {
+                            text <=> EditState.name;
+                            placeholder-text: "Name shown in the list";
+                        }
+                    }
+
+                    SectionTitle { text: "Update source"; }
+                    if !EditState.is-new: FormRow {
+                        label: "Source";
+                        ComboBox {
+                            model: ["Automatic (as detected)", "None — do not check for updates", "WinGet package", "GitHub releases"];
+                            current-index <=> EditState.source-index;
+                        }
+                    }
+                    if !EditState.is-new && EditState.source-index == 0: Hint {
+                        text: "Uses what the scan found. If that match is wrong (another app with the same name), pick None or link the right source.";
+                    }
+                    if EditState.source-index == 2 && !EditState.is-new: FormRow {
+                        label: "WinGet id";
+                        LineEdit {
+                            text <=> EditState.winget-id;
+                            placeholder-text: "Publisher.App";
+                        }
+                    }
+                    if github: FormRow {
+                        label: "Repository";
+                        LineEdit {
+                            text <=> EditState.repo;
+                            placeholder-text: "owner/repo or https://github.com/owner/repo";
+                        }
+                    }
+                    if github: FormRow {
+                        label: "Asset pattern";
+                        LineEdit {
+                            text <=> EditState.asset-pattern;
+                            placeholder-text: "e.g. magpie-*-setup.exe (empty: pick automatically)";
+                        }
+                    }
+                    if github: FormRow {
+                        label: "Install as";
+                        ComboBox {
+                            model: ["EXE installer", "MSI package", "MSIX package", "ZIP (portable app)"];
+                            current-index <=> EditState.method-index;
+                            selected => {
+                                if (EditState.method-index == 0 && EditState.installer-args == "/qn /norestart") {
+                                    EditState.installer-args = "/S";
+                                } else if (EditState.method-index == 1 && (EditState.installer-args == "/S" || EditState.installer-args == "")) {
+                                    EditState.installer-args = "/qn /norestart";
+                                }
+                            }
+                        }
+                    }
+                    if github && EditState.method-index <= 1: FormRow {
+                        label: "Installer arguments";
+                        LineEdit {
+                            text <=> EditState.installer-args;
+                            placeholder-text: "/S";
+                        }
+                    }
+                    if github && EditState.method-index <= 1: Hint {
+                        text: "Silent switches: NSIS /S · Inno Setup /VERYSILENT /NORESTART · MSI /qn /norestart";
+                    }
+                    if github && EditState.method-index == 3: FormRow {
+                        label: "Install folder";
+                        LineEdit {
+                            text <=> EditState.zip-target;
+                            placeholder-text: "C:\\Tools\\MyApp";
+                        }
+                        Button {
+                            text: "Browse…";
+                            clicked => { EditState.browse-folder(); }
+                        }
+                    }
+                    if github && EditState.method-index == 3: FormRow {
+                        label: "Keep files";
+                        LineEdit {
+                            text <=> EditState.zip-keep;
+                            placeholder-text: "e.g. config/*, *.ini (kept when updating)";
+                        }
+                    }
+                    if github: HorizontalLayout {
+                        spacing: 16px;
+                        padding-left: 162px;
+                        CheckBox {
+                            text: "Include pre-releases";
+                            checked <=> EditState.prereleases;
+                        }
+                        CheckBox {
+                            text: "Verify SHA-256 checksums";
+                            checked <=> EditState.verify;
+                        }
+                    }
+                    if github: HorizontalLayout {
+                        spacing: 10px;
+                        padding-left: 162px;
+                        Button {
+                            text: "Check latest release";
+                            icon: Icons.refresh;
+                            colorize-icon: true;
+                            enabled: !EditState.preview-busy && EditState.repo != "";
+                            clicked => { EditState.check-release(); }
+                        }
+                        if EditState.preview-busy: Spinner {
+                            indeterminate: true;
+                            width: 20px;
+                            height: 20px;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    if github && EditState.preview != "": Text {
+                        text: EditState.preview;
+                        wrap: word-wrap;
+                        font-size: 12px;
+                        color: Theme.text-secondary;
+                    }
+
+                    SectionTitle { text: "Installed version"; }
+                    FormRow {
+                        label: "Detect version";
+                        ComboBox {
+                            model: ["Automatic (registry / package manager)", "Last version installed by App Manager", "File version of an executable", "Output of a command"];
+                            current-index <=> EditState.version-index;
+                        }
+                    }
+                    if EditState.version-index == 2: FormRow {
+                        label: "Executable";
+                        LineEdit {
+                            text <=> EditState.version-path;
+                            placeholder-text: "%LOCALAPPDATA%\\App\\app.exe";
+                        }
+                        Button {
+                            text: "Browse…";
+                            clicked => { EditState.browse-exe(); }
+                        }
+                    }
+                    if EditState.version-index == 3: FormRow {
+                        label: "Command";
+                        LineEdit {
+                            text <=> EditState.version-path;
+                            placeholder-text: "app.exe --version";
+                        }
+                    }
+                    if EditState.version-index == 3: FormRow {
+                        label: "Version regex";
+                        LineEdit {
+                            text <=> EditState.version-regex;
+                            placeholder-text: "optional, first group wins, e.g. v(\\d+\\.\\d+\\.\\d+)";
+                        }
+                    }
+
+                    SectionTitle { text: "Updates"; }
+                    FormRow {
+                        label: "Update policy";
+                        ComboBox {
+                            model: ["Use the global setting", "Manual — only when I click Update", "Automatic — install updates on schedule", "Ignore — never show updates"];
+                            current-index <=> EditState.policy-index;
+                        }
+                    }
+                    if !EditState.is-new: HorizontalLayout {
+                        padding-left: 162px;
+                        CheckBox {
+                            text: "Hide this app from the lists";
+                            checked <=> EditState.hidden;
+                        }
+                    }
+                    if EditState.can-pin && EditState.source-index != 0: HorizontalLayout {
+                        padding-left: 162px;
+                        CheckBox {
+                            text: "Also block 'winget upgrade' for " + EditState.pin-id + " (winget pin)";
+                            checked <=> EditState.pin-winget;
+                        }
+                    }
+                }
+            }
+
+            if EditState.error != "": Text {
+                text: EditState.error;
+                color: Theme.danger;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                if !EditState.is-new: Button {
+                    text: "Reset to automatic";
+                    clicked => { EditState.reset(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Button {
+                    text: "Cancel";
+                    clicked => { EditState.open = false; }
+                }
+                Button {
+                    text: EditState.is-new ? "Add app" : "Save";
+                    primary: true;
+                    clicked => { EditState.save(); }
+                }
+            }
+        }
+    }
+}
+
+export component ConfirmDialog inherits Scrim {
+    Panel {
+        width: min(440px, parent.width - 48px);
+        height: layout.preferred-height;
+        layout := VerticalLayout {
+            padding: 20px;
+            spacing: 14px;
+            Text {
+                text: ConfirmState.title;
+                font-size: 18px;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+            Text {
+                text: ConfirmState.text;
+                wrap: word-wrap;
+                color: Theme.text-secondary;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                Button {
+                    text: "Cancel";
+                    clicked => { ConfirmState.open = false; }
+                }
+                Button {
+                    text: ConfirmState.action;
+                    primary: true;
+                    clicked => {
+                        ConfirmState.open = false;
+                        ConfirmState.accepted();
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component RunningDialog inherits Scrim {
+    Panel {
+        width: min(520px, parent.width - 48px);
+        height: layout.preferred-height;
+        layout := VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        source: Icons.warning;
+                        width: 22px;
+                        colorize: #C27C0E;
+                    }
+                }
+                Text {
+                    text: RunningState.title;
+                    font-size: 18px;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+            }
+            Text {
+                text: RunningState.text;
+                wrap: word-wrap;
+                color: Theme.text-secondary;
+            }
+            Rectangle {
+                height: apps-text.preferred-height + 16px;
+                border-radius: 6px;
+                background: Theme.hover;
+                apps-text := Text {
+                    x: 12px;
+                    width: parent.width - 24px;
+                    text: RunningState.apps;
+                    wrap: word-wrap;
+                    font-size: 12px;
+                }
+            }
+            CheckBox {
+                text: "Open again after the update";
+                checked <=> RunningState.reopen;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Button {
+                    text: "Cancel";
+                    clicked => { RunningState.open = false; RunningState.cancel(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if RunningState.can-skip: Button {
+                    text: "Skip running apps";
+                    clicked => { RunningState.open = false; RunningState.skip-running(); }
+                }
+                Button {
+                    text: "Update anyway";
+                    clicked => { RunningState.open = false; RunningState.update-anyway(); }
+                }
+                Button {
+                    text: "Close and update";
+                    primary: true;
+                    clicked => { RunningState.open = false; RunningState.close-and-update(); }
+                }
+            }
+        }
+    }
+}

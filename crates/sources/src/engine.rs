@@ -1,0 +1,872 @@
+//! The update engine: scans, checks, updates and stores what the user
+//! corrected. The UI talks to it through methods and listens to [`Event`]s.
+//!
+//! Scans and installs are serialized by one operation lock, so a scheduled
+//! check never runs while the user updates an app. Reading state and saving
+//! overrides do not wait for that lock.
+
+use crate::github::{self, GithubClient};
+use crate::install;
+use crate::merge::merge;
+use crate::running::{self, RunningApp};
+use crate::winget::WinGet;
+use am_core::db::{CustomEntry, Db, Export, HistoryEntry};
+use am_core::identity::{self, target_for};
+use am_core::paths::AppPaths;
+use am_core::settings::{AutoUpdate, Settings};
+use am_core::source::{PackageSource, Progress, ProgressFn};
+use am_core::{GithubBinding, Override, Package, ResolvedApp, SourceKind, UpdatePolicy, UpdateTarget, VersionDetection};
+use anyhow::Context;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex, RwLock};
+
+#[derive(Clone, Debug)]
+pub enum Event {
+    /// The full, resolved app list.
+    Apps(Vec<ResolvedApp>),
+    /// An operation started or progressed. `fingerprint` is `None` for scans.
+    Progress { fingerprint: Option<String>, message: String, fraction: Option<f32> },
+    /// An operation finished.
+    Done { fingerprint: Option<String> },
+    Notice { error: bool, message: String },
+    History(Vec<HistoryEntry>),
+    Sources(Vec<SourceStatus>),
+}
+
+#[derive(Clone, Debug)]
+pub struct SourceStatus {
+    pub kind: SourceKind,
+    pub available: bool,
+    pub enabled: bool,
+}
+
+pub type EventSink = Arc<dyn Fn(Event) + Send + Sync>;
+
+/// What to do with running apps during an update.
+#[derive(Clone, Debug, Default)]
+pub struct UpdateOptions {
+    /// Fingerprints of apps to close before they are updated.
+    pub close: Vec<String>,
+    /// Start the closed apps again afterwards.
+    pub reopen: bool,
+}
+
+/// How long a closing app gets before it is ended.
+const CLOSE_GRACE: std::time::Duration = std::time::Duration::from_secs(6);
+
+#[derive(Default)]
+struct State {
+    packages: Vec<Package>,
+    overrides: HashMap<String, Override>,
+    /// Latest version per lookup key (see [`lookup_key`]), or the error.
+    latest: HashMap<String, Result<Option<String>, String>>,
+    /// Installed versions found by an override's version detection.
+    detected: HashMap<String, String>,
+    apps: Vec<ResolvedApp>,
+    winget_available: Option<bool>,
+    /// Updates that installed but are not active yet (the app was running),
+    /// by fingerprint → version that was installed.
+    pending: HashMap<String, String>,
+}
+
+/// True when an update reported success but the app still reports the old
+/// version: typically an MSIX or self-updating app that finishes on restart.
+pub fn update_is_pending(old: &str, new: &str, target: &str) -> bool {
+    am_core::version::is_comparable(target) && !am_core::version::is_newer(new, old) && am_core::version::is_newer(target, new)
+}
+
+pub struct Engine {
+    paths: AppPaths,
+    db: Mutex<Db>,
+    settings: RwLock<Settings>,
+    winget: WinGet,
+    github: GithubClient,
+    state: Mutex<State>,
+    op: tokio::sync::Mutex<()>,
+    sink: EventSink,
+}
+
+/// Key under which the latest version of a target is cached; `None` when
+/// the scanner already knows the available version.
+fn lookup_key(target: &UpdateTarget) -> Option<String> {
+    match target {
+        UpdateTarget::GitHub(b) => Some(format!("github:{}:{}", b.repo.trim().to_lowercase(), b.include_prereleases)),
+        UpdateTarget::WinGet { id, detected: false } => Some(format!("winget:{}", id.to_lowercase())),
+        _ => None,
+    }
+}
+
+fn now() -> String {
+    chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+/// Expands `%VAR%` environment variables in a path.
+fn expand_env(path: &str) -> String {
+    let re = regex::Regex::new(r"%([A-Za-z0-9_()]+)%").expect("valid regex");
+    re.replace_all(path, |c: &regex::Captures| std::env::var(&c[1]).unwrap_or_else(|_| c[0].to_string())).into_owned()
+}
+
+pub fn custom_fingerprint(binding: &GithubBinding) -> Option<String> {
+    let (owner, repo) = binding.owner_repo()?;
+    Some(format!("github:{}/{}", owner.to_lowercase(), repo.to_lowercase()))
+}
+
+impl Engine {
+    pub fn new(paths: AppPaths, settings: Settings, sink: EventSink) -> anyhow::Result<Arc<Engine>> {
+        let db = Db::open(&paths.database_file()).context("could not open the database")?;
+        let github = GithubClient::new(&settings.github_token)?;
+        Ok(Arc::new(Engine {
+            paths,
+            db: Mutex::new(db),
+            settings: RwLock::new(settings),
+            winget: WinGet::default(),
+            github,
+            state: Mutex::new(State::default()),
+            op: tokio::sync::Mutex::new(()),
+            sink,
+        }))
+    }
+
+    fn emit(&self, event: Event) {
+        (self.sink)(event);
+    }
+
+    fn notice(&self, error: bool, message: impl Into<String>) {
+        self.emit(Event::Notice { error, message: message.into() });
+    }
+
+    fn db(&self) -> std::sync::MutexGuard<'_, Db> {
+        self.db.lock().expect("db lock")
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().expect("state lock")
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.settings.read().expect("settings lock").clone()
+    }
+
+    pub fn save_settings(&self, settings: Settings) {
+        self.github.set_token(&settings.github_token);
+        if let Err(e) = settings.save(&self.paths.settings_file()) {
+            self.notice(true, format!("Could not save settings: {e:#}"));
+        }
+        *self.settings.write().expect("settings lock") = settings;
+        self.resolve_all();
+    }
+
+    pub fn paths(&self) -> &AppPaths {
+        &self.paths
+    }
+
+    pub fn apps(&self) -> Vec<ResolvedApp> {
+        self.state().apps.clone()
+    }
+
+    pub fn app(&self, fingerprint: &str) -> Option<ResolvedApp> {
+        self.state().apps.iter().find(|a| a.package.fingerprint == fingerprint).cloned()
+    }
+
+    /// Shows the apps from the last scan right away.
+    pub fn load_cached(&self) {
+        let (overrides, snapshot) = {
+            let db = self.db();
+            (db.overrides().unwrap_or_default(), db.snapshot().unwrap_or_default())
+        };
+        {
+            let mut st = self.state();
+            st.overrides = overrides;
+            st.packages = snapshot;
+        }
+        self.resolve_all();
+        self.emit_history();
+    }
+
+    /// Applies overrides to the current packages and publishes the result.
+    fn resolve_all(&self) {
+        let settings = self.settings();
+        let global_auto = settings.auto_update == AutoUpdate::Install;
+        let apps = {
+            let mut st = self.state();
+            let apps: Vec<ResolvedApp> = st
+                .packages
+                .iter()
+                .filter(|p| settings.show_msix || !p.fingerprint.starts_with("msix:"))
+                .map(|p| {
+                    let ov = st.overrides.get(&p.fingerprint).cloned().unwrap_or_default();
+                    let target = target_for(p, &ov);
+                    let lookup = lookup_key(&target).and_then(|k| st.latest.get(&k).cloned());
+                    let installed = match &ov.version_detection {
+                        VersionDetection::Auto => None,
+                        VersionDetection::LastInstalled => ov.last_installed_version.clone(),
+                        _ => st.detected.get(&p.fingerprint).cloned(),
+                    };
+                    let available = lookup.clone().and_then(|r| r.ok().flatten());
+                    let mut app = identity::resolve(p, &ov, installed, available, global_auto);
+                    app.check_error = match lookup {
+                        Some(Err(e)) => Some(e),
+                        Some(Ok(None)) if matches!(target, UpdateTarget::GitHub(_)) => Some("no release found".into()),
+                        _ => None,
+                    };
+                    if let Some(version) = st.pending.get(&p.fingerprint)
+                        && am_core::version::is_newer(version, &app.installed_version) {
+                            // Installed already; running it again would not help.
+                            app.has_update = false;
+                            app.note = Some(format!("Update to {version} installed — restart {} to finish", app.name));
+                        }
+                    app
+                })
+                .collect();
+            // Drop pending entries that are active now.
+            st.pending.retain(|fp, version| {
+                apps.iter().any(|a| &a.package.fingerprint == fp && am_core::version::is_newer(version, &a.installed_version))
+            });
+            st.apps = apps.clone();
+            apps
+        };
+        self.emit(Event::Apps(apps));
+    }
+
+    fn emit_history(&self) {
+        match self.db().history(500) {
+            Ok(h) => self.emit(Event::History(h)),
+            Err(e) => tracing::warn!("could not read history: {e:#}"),
+        }
+    }
+
+    fn emit_sources(&self) {
+        let settings = self.settings();
+        let winget_available = self.state().winget_available.unwrap_or(false);
+        self.emit(Event::Sources(vec![
+            SourceStatus { kind: SourceKind::WinGet, available: winget_available, enabled: settings.winget_enabled },
+            SourceStatus { kind: SourceKind::GitHub, available: true, enabled: true },
+        ]));
+    }
+
+    fn progress_fn(self: &Arc<Self>, fingerprint: Option<String>) -> ProgressFn {
+        let me = Arc::downgrade(self);
+        Arc::new(move |p: Progress| {
+            if let Some(me) = me.upgrade() {
+                me.emit(Event::Progress { fingerprint: fingerprint.clone(), message: p.message, fraction: p.fraction });
+            }
+        })
+    }
+
+    /// Scans installed apps and checks every source for updates.
+    pub async fn refresh(self: &Arc<Self>) {
+        let _guard = self.op.lock().await;
+        self.refresh_locked().await;
+    }
+
+    async fn refresh_locked(self: &Arc<Self>) {
+        let progress = self.progress_fn(None);
+        progress(Progress { message: "Scanning installed apps…".into(), fraction: None });
+        if let Err(e) = self.scan().await {
+            self.notice(true, format!("Scan failed: {e:#}"));
+        }
+        progress(Progress { message: "Checking for updates…".into(), fraction: None });
+        self.check_targets(None).await;
+        self.detect_versions().await;
+        self.resolve_all();
+        self.emit_sources();
+        self.emit(Event::Done { fingerprint: None });
+    }
+
+    async fn scan(&self) -> anyhow::Result<()> {
+        #[cfg(windows)]
+        let registry = tokio::task::spawn_blocking(crate::arp::scan).await.unwrap_or_default();
+        #[cfg(not(windows))]
+        let registry: Vec<Package> = Vec::new();
+
+        let mut winget_pkgs = Vec::new();
+        if self.settings().winget_enabled && cfg!(windows) {
+            let known = self.state().winget_available;
+            let available = match known {
+                Some(a) => a,
+                None => self.winget.is_available().await,
+            };
+            self.state().winget_available = Some(available);
+            if available {
+                match self.winget.list_installed().await {
+                    Ok(p) => winget_pkgs = p,
+                    Err(e) => self.notice(true, format!("WinGet: {e:#}")),
+                }
+            }
+        }
+        let mut packages = merge(registry, winget_pkgs);
+
+        // User-added GitHub apps that are not in the registry.
+        let (custom, overrides) = {
+            let db = self.db();
+            (db.custom_entries()?, db.overrides()?)
+        };
+        for entry in custom {
+            if packages.iter().any(|p| p.fingerprint == entry.fingerprint) {
+                continue;
+            }
+            let ov = overrides.get(&entry.fingerprint);
+            let repo = entry.fingerprint.trim_start_matches("github:").to_string();
+            packages.push(Package {
+                fingerprint: entry.fingerprint.clone(),
+                name: entry.name.clone(),
+                installed_version: ov.and_then(|o| o.last_installed_version.clone()).unwrap_or_default(),
+                source: SourceKind::GitHub,
+                source_id: repo,
+                install_location: ov.and_then(|o| match &o.binding {
+                    am_core::SourceBinding::GitHub(b) => match &b.method {
+                        am_core::InstallMethod::Zip { target_dir, .. } if !target_dir.is_empty() => Some(target_dir.into()),
+                        _ => None,
+                    },
+                    _ => None,
+                }),
+                ..Default::default()
+            });
+        }
+        packages.sort_by_key(|p| p.name.to_lowercase());
+        if let Err(e) = self.db().save_snapshot(&packages) {
+            tracing::warn!("could not save snapshot: {e:#}");
+        }
+        let mut st = self.state();
+        st.packages = packages;
+        st.overrides = overrides;
+        Ok(())
+    }
+
+    /// Looks up the latest version for every target the scanners cannot
+    /// answer (GitHub repos, WinGet ids the user picked). `only` limits the
+    /// lookup to one app.
+    async fn check_targets(&self, only: Option<&str>) {
+        let targets: Vec<(String, UpdateTarget)> = {
+            let st = self.state();
+            let mut seen = std::collections::HashSet::new();
+            st.packages
+                .iter()
+                .filter(|p| only.is_none_or(|fp| p.fingerprint == fp))
+                .filter_map(|p| {
+                    let ov = st.overrides.get(&p.fingerprint).cloned().unwrap_or_default();
+                    if ov.policy == UpdatePolicy::Ignore {
+                        return None;
+                    }
+                    let target = target_for(p, &ov);
+                    let key = lookup_key(&target)?;
+                    seen.insert(key.clone()).then_some((key, target))
+                })
+                .collect()
+        };
+        let lookups = targets.into_iter().map(|(key, target)| async move {
+            let result = match &target {
+                UpdateTarget::GitHub(b) => self.github.latest(b).await.map(|r| r.map(|r| r.version())),
+                UpdateTarget::WinGet { id, .. } => self.winget.latest_version(id).await,
+                _ => Ok(None),
+            };
+            (key, result.map_err(|e| format!("{e:#}")))
+        });
+        // A handful at a time keeps GitHub and WinGet happy.
+        let mut results = Vec::new();
+        let lookups: Vec<_> = lookups.collect();
+        let mut iter = lookups.into_iter();
+        loop {
+            let batch: Vec<_> = iter.by_ref().take(6).collect();
+            if batch.is_empty() {
+                break;
+            }
+            results.extend(join_all(batch).await);
+        }
+        let errors: Vec<String> = results.iter().filter_map(|(_, r)| r.as_ref().err().cloned()).collect();
+        if errors.iter().any(|e| e.contains("rate limit")) {
+            self.notice(true, "GitHub API rate limit reached. Add a GitHub token in Settings.");
+        }
+        let mut st = self.state();
+        for (key, result) in results {
+            st.latest.insert(key, result);
+        }
+    }
+
+    async fn detect_versions(&self) {
+        let jobs: Vec<(String, VersionDetection)> = {
+            let st = self.state();
+            st.packages
+                .iter()
+                .filter_map(|p| {
+                    let ov = st.overrides.get(&p.fingerprint)?;
+                    matches!(ov.version_detection, VersionDetection::FileVersion { .. } | VersionDetection::Command { .. })
+                        .then(|| (p.fingerprint.clone(), ov.version_detection.clone()))
+                })
+                .collect()
+        };
+        for (fp, detection) in jobs {
+            let result = match &detection {
+                VersionDetection::FileVersion { path } => install::file_version(Path::new(&expand_env(path))).await,
+                VersionDetection::Command { command, regex } => install::command_version(&expand_env(command), regex).await,
+                _ => Ok(None),
+            };
+            let mut st = self.state();
+            match result {
+                Ok(Some(v)) => {
+                    st.detected.insert(fp, v);
+                }
+                Ok(None) => {
+                    st.detected.remove(&fp);
+                }
+                Err(e) => {
+                    tracing::warn!("version detection for {fp} failed: {e:#}");
+                    st.detected.remove(&fp);
+                }
+            }
+        }
+    }
+
+    /// The scheduled check: refresh, then install updates of apps set to
+    /// update automatically.
+    pub async fn scheduled_check(self: &Arc<Self>) {
+        let _guard = self.op.lock().await;
+        self.refresh_locked().await;
+        let auto: Vec<String> =
+            self.state().apps.iter().filter(|a| a.has_update && a.auto_update).map(|a| a.package.fingerprint.clone()).collect();
+        // Nobody is there to confirm closing an app: leave running apps for
+        // the next check.
+        let busy = self.running(&auto);
+        let auto: Vec<String> = auto.into_iter().filter(|fp| !busy.iter().any(|r| &r.fingerprint == fp)).collect();
+        if !busy.is_empty() {
+            let names: Vec<&str> = busy.iter().map(|r| r.name.as_str()).collect();
+            tracing::info!("auto-update skipped running apps: {}", names.join(", "));
+            self.notice(false, format!("Not updated automatically while running: {}.", names.join(", ")));
+        }
+        if !auto.is_empty() {
+            self.update_locked(&auto, "auto-update", &UpdateOptions::default()).await;
+        }
+    }
+
+    /// The apps among `fingerprints` that have processes running.
+    pub fn running(&self, fingerprints: &[String]) -> Vec<RunningApp> {
+        let apps: Vec<ResolvedApp> = {
+            let st = self.state();
+            fingerprints.iter().filter_map(|fp| st.apps.iter().find(|a| &a.package.fingerprint == fp).cloned()).collect()
+        };
+        if apps.is_empty() {
+            return Vec::new();
+        }
+        let procs = running::snapshot();
+        apps.iter()
+            .filter_map(|app| {
+                let processes = running::matching(app, &procs);
+                (!processes.is_empty()).then(|| RunningApp { fingerprint: app.package.fingerprint.clone(), name: app.name.clone(), processes })
+            })
+            .collect()
+    }
+
+    /// Apps "Update all" would update.
+    pub fn update_candidates(&self) -> Vec<String> {
+        self.state().apps.iter().filter(|a| a.has_update && !a.over.hidden).map(|a| a.package.fingerprint.clone()).collect()
+    }
+
+    /// Whether any app is set to update automatically on its own.
+    pub fn has_auto_apps(&self) -> bool {
+        self.state().overrides.values().any(|o| o.policy == UpdatePolicy::Auto)
+    }
+
+    /// Updates the given apps one after another, then rescans.
+    pub async fn update(self: &Arc<Self>, fingerprints: Vec<String>) {
+        self.update_with(fingerprints, UpdateOptions::default()).await;
+    }
+
+    /// Updates the given apps, closing the ones listed in `options` first.
+    pub async fn update_with(self: &Arc<Self>, fingerprints: Vec<String>, options: UpdateOptions) {
+        if fingerprints.is_empty() {
+            return;
+        }
+        let _guard = self.op.lock().await;
+        self.update_locked(&fingerprints, "update", &options).await;
+    }
+
+    /// Updates every app that has an update and is not ignored.
+    pub async fn update_all(self: &Arc<Self>) {
+        let fps = self.update_candidates();
+        if fps.is_empty() {
+            self.notice(false, "Everything is up to date.");
+            return;
+        }
+        self.update(fps).await;
+    }
+
+    async fn update_locked(self: &Arc<Self>, fingerprints: &[String], action: &str, options: &UpdateOptions) {
+        let mut done: Vec<(ResolvedApp, String)> = Vec::new();
+        let mut failed = Vec::new();
+        let mut to_reopen: Vec<std::path::PathBuf> = Vec::new();
+        for fp in fingerprints {
+            let Some(app) = self.app(fp) else { continue };
+            let progress = self.progress_fn(Some(fp.clone()));
+            progress(Progress { message: "Waiting…".into(), fraction: None });
+            if options.close.contains(fp) {
+                // Look again: the app may have been closed or started meanwhile.
+                if let Some(running) = self.running(std::slice::from_ref(fp)).into_iter().next() {
+                    progress(Progress { message: format!("Closing {}…", app.name), fraction: None });
+                    if let Err(e) = running::close(&running, CLOSE_GRACE).await {
+                        let message = format!("{e:#}");
+                        self.add_history(&app, action, &app.available_version.clone().unwrap_or_default(), false, &message);
+                        failed.push(format!("{}: {message}", app.name));
+                        self.emit(Event::Done { fingerprint: Some(fp.clone()) });
+                        continue;
+                    }
+                    if options.reopen {
+                        to_reopen.extend(running.main_executables());
+                    }
+                }
+            }
+            match self.update_one(&app, progress).await {
+                Ok(version) => done.push((app, version)),
+                Err(e) => {
+                    let message = format!("{e:#}");
+                    self.add_history(&app, action, &app.available_version.clone().unwrap_or_default(), false, &message);
+                    failed.push(format!("{}: {message}", app.name));
+                }
+            }
+            self.emit(Event::Done { fingerprint: Some(fp.clone()) });
+        }
+
+        // Rescan and check that the new versions are really there: installers
+        // and WinGet can report success while the app still runs the old one.
+        self.refresh_locked().await;
+        let mut ok = 0;
+        let mut pending = Vec::new();
+        for (app, version) in &done {
+            let now = self.app(app.fingerprint()).map(|a| a.installed_version).unwrap_or_default();
+            if update_is_pending(&app.installed_version, &now, version) {
+                let message = format!(
+                    "Installed, but {} still reports version {now}. Close or restart it to finish the update.",
+                    app.name
+                );
+                self.add_history(app, action, version, true, &message);
+                self.state().pending.insert(app.package.fingerprint.clone(), version.clone());
+                pending.push(app.name.clone());
+            } else {
+                self.add_history(app, action, version, true, "");
+                ok += 1;
+            }
+        }
+        if !pending.is_empty() {
+            self.resolve_all();
+        }
+        self.emit_history();
+
+        let reopen_errors = running::reopen(&to_reopen).await;
+        if !reopen_errors.is_empty() {
+            tracing::warn!("could not reopen: {}", reopen_errors.join("; "));
+        }
+
+        let mut parts = Vec::new();
+        if ok > 0 {
+            parts.push(format!("{ok} app(s) updated."));
+        }
+        if !pending.is_empty() {
+            parts.push(format!("Restart {} to finish the update.", pending.join(", ")));
+        }
+        if !failed.is_empty() {
+            parts.push(format!("{} update(s) failed — {}", failed.len(), failed.join("; ")));
+        }
+        if !reopen_errors.is_empty() {
+            parts.push(format!("Could not start again: {}.", reopen_errors.join("; ")));
+        }
+        if !parts.is_empty() {
+            self.notice(!failed.is_empty(), parts.join(" "));
+        }
+    }
+
+    fn add_history(&self, app: &ResolvedApp, action: &str, to: &str, success: bool, message: &str) {
+        let entry = HistoryEntry {
+            id: 0,
+            time: now(),
+            fingerprint: app.package.fingerprint.clone(),
+            app: app.name.clone(),
+            action: action.into(),
+            from_version: app.installed_version.clone(),
+            to_version: to.into(),
+            success,
+            message: message.into(),
+        };
+        if let Err(e) = self.db().add_history(&entry) {
+            tracing::warn!("could not write history: {e:#}");
+        }
+    }
+
+    /// Updates one app from its resolved target; returns the new version.
+    async fn update_one(&self, app: &ResolvedApp, progress: ProgressFn) -> anyhow::Result<String> {
+        match &app.target {
+            UpdateTarget::WinGet { id, .. } | UpdateTarget::MsStore { id } => {
+                self.winget.update(id, progress).await?;
+                Ok(app.available_version.clone().unwrap_or_default())
+            }
+            UpdateTarget::GitHub(binding) => self.install_github(app, binding, progress).await,
+            UpdateTarget::None => anyhow::bail!("{} has no update source", app.name),
+            UpdateTarget::Other { kind, .. } => anyhow::bail!("updating from {} is not supported yet", kind.label()),
+        }
+    }
+
+    async fn install_github(&self, app: &ResolvedApp, binding: &GithubBinding, progress: ProgressFn) -> anyhow::Result<String> {
+        progress(Progress { message: format!("Looking up the latest release of {}…", binding.repo), fraction: None });
+        let release = self.github.latest(binding).await?.context("the repo has no matching release")?;
+        let asset = github::pick_asset(&release, binding)?
+            .with_context(|| format!("no asset in release {} matches '{}'", release.tag_name, binding.asset_pattern))?
+            .clone();
+        let slug = binding.repo.replace(['/', '\\', ':'], "_");
+        let dir = self.paths.downloads_dir().join(slug);
+        let file = install::download(self.github.http(), &asset.browser_download_url, &dir, &asset.name, &progress).await?;
+
+        if binding.verify_checksums
+            && let Some(sums) = github::checksum_asset(&release, &asset) {
+                progress(Progress { message: "Verifying the download…".into(), fraction: None });
+                let text = self.github.text(&sums.browser_download_url).await?;
+                match install::parse_sha256sums(&text, &asset.name) {
+                    Some(expected) => {
+                        let actual = install::sha256_file(&file).await?;
+                        if actual != expected {
+                            let _ = tokio::fs::remove_file(&file).await;
+                            anyhow::bail!("checksum mismatch for {} — the download was deleted", asset.name);
+                        }
+                    }
+                    None => tracing::info!("{} lists no hash for {}", sums.name, asset.name),
+                }
+            }
+
+        install::install(&file, &binding.method, &progress).await?;
+        let _ = tokio::fs::remove_file(&file).await;
+
+        let version = release.version();
+        let fp = app.package.fingerprint.clone();
+        let mut ov = self.state().overrides.get(&fp).cloned().unwrap_or_default();
+        ov.last_installed_version = Some(version.clone());
+        self.db().set_override(&fp, &ov)?;
+        self.state().overrides.insert(fp, ov);
+        Ok(version)
+    }
+
+    /// Uninstalls an app with WinGet or its own uninstaller.
+    pub async fn uninstall(self: &Arc<Self>, fingerprint: String) {
+        let _guard = self.op.lock().await;
+        let Some(app) = self.app(&fingerprint) else { return };
+        let progress = self.progress_fn(Some(fingerprint.clone()));
+        let result = async {
+            if fingerprint.starts_with("github:") {
+                self.db().remove_custom_entry(&fingerprint)?;
+                return anyhow::Ok(());
+            }
+            if let UpdateTarget::WinGet { id, detected: true } = &app.target {
+                return self.winget.uninstall(id, progress.clone()).await;
+            }
+            let cmd = app
+                .package
+                .quiet_uninstall_command
+                .clone()
+                .or_else(|| app.package.uninstall_command.clone())
+                .context("this app has no uninstaller")?;
+            progress(Progress { message: "Running the uninstaller…".into(), fraction: None });
+            let status = tokio::process::Command::new("cmd.exe").args(["/C", &cmd]).status().await?;
+            anyhow::ensure!(status.success(), "the uninstaller exited with {status}");
+            Ok(())
+        }
+        .await;
+        let (success, message) = match &result {
+            Ok(()) => (true, String::new()),
+            Err(e) => (false, format!("{e:#}")),
+        };
+        self.add_history(&app, "uninstall", "", success, &message);
+        self.emit(Event::Done { fingerprint: Some(fingerprint) });
+        self.emit_history();
+        if success {
+            self.notice(false, format!("{} was uninstalled.", app.name));
+        } else {
+            self.notice(true, format!("Uninstalling {} failed: {message}", app.name));
+        }
+        self.refresh_locked().await;
+    }
+
+    /// Stores what the user corrected about an app and re-checks it.
+    pub async fn save_override(self: &Arc<Self>, fingerprint: String, ov: Override) {
+        let old = self.state().overrides.get(&fingerprint).cloned().unwrap_or_default();
+        if let Err(e) = self.db().set_override(&fingerprint, &ov) {
+            self.notice(true, format!("Could not save: {e:#}"));
+            return;
+        }
+        self.state().overrides.insert(fingerprint.clone(), ov.clone());
+        if let Some(custom) = self.state().packages.iter_mut().find(|p| p.fingerprint == fingerprint && p.fingerprint.starts_with("github:"))
+            && let Some(name) = &ov.name {
+                custom.name = name.clone();
+            }
+        if ov.winget_pin != old.winget_pin {
+            if let Some(id) = &old.winget_pin
+                && let Err(e) = self.winget.unpin(id).await {
+                    self.notice(true, format!("{e:#}"));
+                }
+            if let Some(id) = &ov.winget_pin
+                && let Err(e) = self.winget.pin(id).await {
+                    self.notice(true, format!("{e:#}"));
+                }
+        }
+        self.resolve_all();
+        self.check_targets(Some(&fingerprint)).await;
+        self.detect_versions().await;
+        self.resolve_all();
+    }
+
+    /// Updates just the policy or skipped version, keeping the rest.
+    pub async fn modify_override(self: &Arc<Self>, fingerprint: String, change: impl FnOnce(&mut Override)) {
+        let mut ov = self.state().overrides.get(&fingerprint).cloned().unwrap_or_default();
+        change(&mut ov);
+        self.save_override(fingerprint, ov).await;
+    }
+
+    pub async fn skip_version(self: &Arc<Self>, fingerprint: String) {
+        let Some(version) = self.app(&fingerprint).and_then(|a| a.available_version) else { return };
+        self.modify_override(fingerprint, |o| o.skipped_version = Some(version)).await;
+    }
+
+    /// Adds a GitHub repo as an app of its own (for apps the registry does
+    /// not list, like portable ZIP apps).
+    pub async fn add_github_app(self: &Arc<Self>, name: String, mut ov: Override) -> anyhow::Result<String> {
+        let am_core::SourceBinding::GitHub(binding) = &ov.binding else {
+            anyhow::bail!("not a GitHub binding");
+        };
+        let fp = custom_fingerprint(binding).context("enter the repo as owner/repo")?;
+        let name = if name.trim().is_empty() { binding.owner_repo().map(|(_, r)| r.to_string()).unwrap_or_default() } else { name };
+        if ov.version_detection == VersionDetection::Auto {
+            ov.version_detection = VersionDetection::LastInstalled;
+        }
+        self.db().add_custom_entry(&CustomEntry { fingerprint: fp.clone(), name: name.clone() })?;
+        self.db().set_override(&fp, &ov)?;
+        {
+            let mut st = self.state();
+            st.overrides.insert(fp.clone(), ov.clone());
+            if !st.packages.iter().any(|p| p.fingerprint == fp) {
+                st.packages.push(Package {
+                    fingerprint: fp.clone(),
+                    name,
+                    installed_version: ov.last_installed_version.clone().unwrap_or_default(),
+                    source: SourceKind::GitHub,
+                    source_id: binding.repo.clone(),
+                    ..Default::default()
+                });
+            }
+        }
+        self.check_targets(Some(&fp)).await;
+        self.detect_versions().await;
+        self.resolve_all();
+        Ok(fp)
+    }
+
+    /// Removes a user-added app (the installed files stay).
+    pub fn remove_custom(&self, fingerprint: &str) {
+        if let Err(e) = self.db().remove_custom_entry(fingerprint) {
+            self.notice(true, format!("{e:#}"));
+        }
+        {
+            let mut st = self.state();
+            st.packages.retain(|p| p.fingerprint != fingerprint);
+            st.overrides.remove(fingerprint);
+        }
+        self.resolve_all();
+    }
+
+    /// A one-line description of what an update from `binding` would install.
+    pub async fn preview_github(&self, binding: &GithubBinding) -> anyhow::Result<String> {
+        let release = self.github.latest(binding).await?.context("no release found")?;
+        let date = release.published_at.as_deref().and_then(|d| d.get(..10)).unwrap_or("");
+        let mut text = format!("Latest: {} ({}) {}", release.tag_name, release.version(), date);
+        match github::pick_asset(&release, binding)? {
+            Some(asset) => {
+                text.push_str(&format!(" · asset {} ({:.1} MB)", asset.name, asset.size as f64 / 1_048_576.0));
+                if let Some(sums) = github::checksum_asset(&release, asset) {
+                    text.push_str(&format!(" · verified by {}", sums.name));
+                }
+            }
+            None => text.push_str(&format!(" · no asset matches — available: {}", release.assets.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", "))),
+        }
+        Ok(text)
+    }
+
+    pub fn clear_history(&self) {
+        if let Err(e) = self.db().clear_history() {
+            self.notice(true, format!("{e:#}"));
+        }
+        self.emit_history();
+    }
+
+    pub fn export(&self, path: &Path) -> anyhow::Result<()> {
+        let data = self.db().export()?;
+        std::fs::write(path, serde_json::to_string_pretty(&data)?)?;
+        Ok(())
+    }
+
+    pub async fn import(self: &Arc<Self>, path: &Path) -> anyhow::Result<usize> {
+        let data: Export = serde_json::from_str(&std::fs::read_to_string(path)?).context("not an App Manager export file")?;
+        let n = self.db().import(&data)?;
+        self.refresh().await;
+        Ok(n)
+    }
+}
+
+/// Runs futures concurrently on the current task and collects their results.
+async fn join_all<F: std::future::Future>(futures: Vec<F>) -> Vec<F::Output> {
+    let mut futures: Vec<_> = futures.into_iter().map(Box::pin).collect();
+    let mut results: Vec<Option<F::Output>> = futures.iter().map(|_| None).collect();
+    std::future::poll_fn(|cx| {
+        let mut pending = false;
+        for (i, f) in futures.iter_mut().enumerate() {
+            if results[i].is_none() {
+                match f.as_mut().poll(cx) {
+                    std::task::Poll::Ready(v) => results[i] = Some(v),
+                    std::task::Poll::Pending => pending = true,
+                }
+            }
+        }
+        if pending { std::task::Poll::Pending } else { std::task::Poll::Ready(()) }
+    })
+    .await;
+    results.into_iter().map(|r| r.expect("all futures finished")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lookup_keys() {
+        let gh = UpdateTarget::GitHub(GithubBinding { repo: "J-Loewen/Magpie".into(), ..Default::default() });
+        assert_eq!(lookup_key(&gh).as_deref(), Some("github:j-loewen/magpie:false"));
+        assert_eq!(lookup_key(&UpdateTarget::WinGet { id: "A.B".into(), detected: true }), None);
+        assert_eq!(lookup_key(&UpdateTarget::WinGet { id: "A.B".into(), detected: false }).as_deref(), Some("winget:a.b"));
+    }
+
+    #[test]
+    fn env_expansion() {
+        // SAFETY: tests in this module do not read this variable concurrently.
+        unsafe { std::env::set_var("AM_TEST_DIR", "C:\\x") };
+        assert_eq!(expand_env("%AM_TEST_DIR%\\app.exe"), "C:\\x\\app.exe");
+        assert_eq!(expand_env("%AM_NOT_SET_123%\\a"), "%AM_NOT_SET_123%\\a");
+    }
+
+    #[test]
+    fn pending_detection() {
+        // WinGet staged 1.46.0 but Proton Pass kept running 1.45.0.0.
+        assert!(update_is_pending("1.45.0.0", "1.45.0.0", "1.46.0"));
+        assert!(!update_is_pending("1.45.0.0", "1.46.0.0", "1.46.0"), "update is active");
+        assert!(!update_is_pending("1.0", "1.0", ""), "unknown target version");
+        assert!(!update_is_pending("Unknown", "Unknown", "2.0"), "unknown installed version");
+    }
+
+    #[test]
+    fn custom_fingerprints() {
+        let b = GithubBinding { repo: "https://github.com/J-Loewen/Magpie".into(), ..Default::default() };
+        assert_eq!(custom_fingerprint(&b).as_deref(), Some("github:j-loewen/magpie"));
+    }
+
+    #[tokio::test]
+    async fn join_all_keeps_order() {
+        let futs = vec![
+            Box::pin(async { tokio::time::sleep(std::time::Duration::from_millis(20)).await; 1 }) as std::pin::Pin<Box<dyn std::future::Future<Output = i32> + Send>>,
+            Box::pin(async { 2 }),
+        ];
+        assert_eq!(join_all(futs).await, vec![1, 2]);
+    }
+}

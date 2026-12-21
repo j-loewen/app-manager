@@ -1,0 +1,201 @@
+import { Palette } from "std-widgets.slint";
+
+export struct AppItem {
+    id: string,
+    name: string,
+    publisher: string,
+    initial: string,
+    tint: color,
+    source: string,
+    source-id: string,
+    installed: string,
+    available: string,
+    has-update: bool,
+    auto-update: bool,
+    ignored: bool,
+    hidden: bool,
+    overridden: bool,
+    custom: bool,
+    error: string,
+    note: string,
+    busy: bool,
+    status: string,
+    progress: float,
+    location: string,
+}
+
+export struct HistoryItem {
+    time: string,
+    app: string,
+    action: string,
+    versions: string,
+    ok: bool,
+    message: string,
+}
+
+export global Icons {
+    out property <image> app: @image-url("icons/app.svg");
+    out property <image> refresh: @image-url("icons/refresh.svg");
+    out property <image> download: @image-url("icons/download.svg");
+    out property <image> plus: @image-url("icons/plus.svg");
+    out property <image> search: @image-url("icons/search.svg");
+    out property <image> sliders: @image-url("icons/sliders.svg");
+    out property <image> grid-large: @image-url("icons/grid-large.svg");
+    out property <image> grid-medium: @image-url("icons/grid-medium.svg");
+    out property <image> grid-small: @image-url("icons/grid-small.svg");
+    out property <image> list: @image-url("icons/list.svg");
+    out property <image> apps: @image-url("icons/apps.svg");
+    out property <image> update: @image-url("icons/update.svg");
+    out property <image> branch: @image-url("icons/branch.svg");
+    out property <image> eye-off: @image-url("icons/eye-off.svg");
+    out property <image> history: @image-url("icons/history.svg");
+    out property <image> settings: @image-url("icons/settings.svg");
+    out property <image> more: @image-url("icons/more.svg");
+    out property <image> edit: @image-url("icons/edit.svg");
+    out property <image> sort: @image-url("icons/sort.svg");
+    out property <image> package: @image-url("icons/package.svg");
+    out property <image> monitor: @image-url("icons/monitor.svg");
+    out property <image> close: @image-url("icons/close.svg");
+    out property <image> folder: @image-url("icons/folder.svg");
+    out property <image> link: @image-url("icons/link.svg");
+    out property <image> warning: @image-url("icons/warning.svg");
+    out property <image> check: @image-url("icons/check.svg");
+    out property <image> skip: @image-url("icons/skip.svg");
+    out property <image> trash: @image-url("icons/trash.svg");
+    out property <image> bolt: @image-url("icons/bolt.svg");
+}
+
+/// Colours derived from the Fluent palette so light and dark both work.
+export global Theme {
+    out property <brush> window: Palette.background.darker(0.03);
+    out property <brush> surface: Palette.control-background;
+    out property <brush> stroke: Palette.foreground.with-alpha(0.09);
+    out property <brush> hover: Palette.foreground.with-alpha(0.05);
+    out property <brush> pressed: Palette.foreground.with-alpha(0.09);
+    out property <brush> selected: Palette.foreground.with-alpha(0.07);
+    out property <brush> text: Palette.foreground;
+    out property <brush> text-secondary: Palette.foreground.with-alpha(0.62);
+    out property <brush> text-tertiary: Palette.foreground.with-alpha(0.45);
+    out property <brush> accent: Palette.accent-background;
+    out property <brush> accent-text: Palette.accent-foreground;
+    out property <color> danger: #C42B1C;
+    out property <color> success: #0F7B0F;
+    out property <length> radius: 8px;
+}
+
+export global AppState {
+    // Content
+    in property <[AppItem]> apps;
+    in property <[HistoryItem]> history;
+    // Navigation and view
+    in-out property <string> page: "installed";
+    in-out property <string> search;
+    in-out property <int> view-mode: 3;
+    in-out property <int> sort-index: 0;
+    in-out property <bool> show-hidden: false;
+    in property <[string]> sort-options: ["Updates first", "Name", "Publisher", "Source"];
+    // Counts for the sidebar
+    in property <int> count-installed;
+    in property <int> count-updates;
+    in property <int> count-github;
+    in property <int> count-ignored;
+    in property <int> count-winget;
+    in property <int> count-local;
+    in property <bool> winget-available: true;
+    // Status
+    in property <bool> busy;
+    in property <string> status;
+    in property <float> status-progress: -1;
+    in property <string> notice;
+    in property <bool> notice-error;
+    // Menu target
+    in-out property <AppItem> menu-app;
+
+    callback view-changed();
+    callback refresh();
+    callback update-all();
+    callback update(id: string);
+    callback skip-version(id: string);
+    callback set-ignored(id: string, ignored: bool);
+    callback set-auto(id: string, auto: bool);
+    callback edit(id: string);
+    callback add-github-app();
+    callback uninstall(id: string);
+    callback open-location(id: string);
+    callback dismiss-notice();
+}
+
+export global EditState {
+    in-out property <bool> open;
+    in-out property <bool> is-new;
+    in-out property <string> id;
+    in-out property <string> title;
+    in-out property <string> detected;
+    in-out property <string> name;
+    in-out property <int> source-index;
+    in-out property <string> winget-id;
+    in-out property <string> repo;
+    in-out property <string> asset-pattern;
+    in-out property <int> method-index;
+    in-out property <string> installer-args;
+    in-out property <string> zip-target;
+    in-out property <string> zip-keep;
+    in-out property <bool> prereleases;
+    in-out property <bool> verify: true;
+    in-out property <int> version-index;
+    in-out property <string> version-path;
+    in-out property <string> version-regex;
+    in-out property <int> policy-index;
+    in-out property <bool> hidden;
+    in-out property <bool> can-pin;
+    in-out property <bool> pin-winget;
+    in-out property <string> pin-id;
+    in-out property <string> preview;
+    in-out property <bool> preview-busy;
+    in-out property <string> error;
+
+    callback save();
+    callback reset();
+    callback check-release();
+    callback browse-folder();
+    callback browse-exe();
+}
+
+export global SettingsState {
+    in-out property <int> theme-index;
+    in-out property <int> auto-update-index;
+    in-out property <int> interval-hours: 6;
+    in-out property <string> github-token;
+    in-out property <bool> winget-enabled: true;
+    in-out property <bool> show-msix;
+    in property <string> data-folder;
+    in property <string> version;
+
+    callback changed();
+    callback export-data();
+    callback import-data();
+    callback open-data-folder();
+    callback clear-history();
+}
+
+export global ConfirmState {
+    in-out property <bool> open;
+    in-out property <string> title;
+    in-out property <string> text;
+    in-out property <string> action;
+    callback accepted();
+}
+
+/// Asks before updating apps that are running.
+export global RunningState {
+    in-out property <bool> open;
+    in-out property <string> title;
+    in-out property <string> text;
+    in-out property <string> apps;
+    in-out property <bool> can-skip;
+    in-out property <bool> reopen: true;
+    callback close-and-update();
+    callback update-anyway();
+    callback skip-running();
+    callback cancel();
+}
