@@ -5,10 +5,13 @@
 //! check never runs while the user updates an app. Reading state and saving
 //! overrides do not wait for that lock.
 
+use crate::cargo::Cargo;
 use crate::chocolatey::Chocolatey;
 use crate::github::{self, GithubClient};
 use crate::install;
 use crate::merge::{attach, merge};
+use crate::npm::Npm;
+use crate::pip::Pip;
 use crate::running::{self, RunningApp};
 use crate::scoop::Scoop;
 use crate::winget::WinGet;
@@ -99,6 +102,9 @@ pub struct Engine {
     winget: WinGet,
     scoop: Scoop,
     choco: Chocolatey,
+    cargo: Cargo,
+    npm: Npm,
+    pip: Pip,
     github: GithubClient,
     state: Mutex<State>,
     op: tokio::sync::Mutex<()>,
@@ -142,6 +148,9 @@ impl Engine {
             winget: WinGet::default(),
             scoop: Scoop::detect(),
             choco: Chocolatey::default(),
+            cargo: Cargo::detect(),
+            npm: Npm,
+            pip: Pip::default(),
             github,
             state: Mutex::new(State::default()),
             op: tokio::sync::Mutex::new(()),
@@ -274,6 +283,9 @@ impl Engine {
             status(SourceKind::WinGet, settings.winget_enabled),
             status(SourceKind::Scoop, settings.scoop_enabled),
             status(SourceKind::Chocolatey, settings.chocolatey_enabled),
+            status(SourceKind::Cargo, settings.cargo_enabled),
+            status(SourceKind::Npm, settings.npm_enabled),
+            status(SourceKind::Pip, settings.pip_enabled),
             SourceStatus { kind: SourceKind::GitHub, available: true, enabled: true },
         ]));
     }
@@ -284,6 +296,9 @@ impl Engine {
             SourceKind::WinGet | SourceKind::MsStore => Some(&self.winget),
             SourceKind::Scoop => Some(&self.scoop),
             SourceKind::Chocolatey => Some(&self.choco),
+            SourceKind::Cargo => Some(&self.cargo),
+            SourceKind::Npm => Some(&self.npm),
+            SourceKind::Pip => Some(&self.pip),
             _ => None,
         }
     }
@@ -344,15 +359,19 @@ impl Engine {
     async fn scan(&self) -> anyhow::Result<()> {
         let settings = self.settings();
         // The registry and every package manager are read at the same time.
-        let (registry, winget_pkgs, choco_pkgs, scoop_pkgs) = tokio::join!(
+        let (registry, winget_pkgs, choco_pkgs, scoop_pkgs, cargo_pkgs, npm_pkgs, pip_pkgs) = tokio::join!(
             scan_registry(),
             self.scan_source(&self.winget, settings.winget_enabled),
             self.scan_source(&self.choco, settings.chocolatey_enabled),
             self.scan_source(&self.scoop, settings.scoop_enabled),
+            self.scan_source(&self.cargo, settings.cargo_enabled),
+            self.scan_source(&self.npm, settings.npm_enabled),
+            self.scan_source(&self.pip, settings.pip_enabled),
         );
-        let packages = merge(registry, winget_pkgs);
-        let packages = attach(packages, choco_pkgs);
-        let mut packages = attach(packages, scoop_pkgs);
+        let mut packages = merge(registry, winget_pkgs);
+        for managed in [choco_pkgs, scoop_pkgs, cargo_pkgs, npm_pkgs, pip_pkgs] {
+            packages = attach(packages, managed);
+        }
 
         // User-added GitHub apps that are not in the registry.
         let (custom, overrides) = {
@@ -1028,7 +1047,8 @@ async fn scan_registry() -> Vec<Package> {
     return Vec::new();
 }
 
-async fn join_all<F: std::future::Future>(futures: Vec<F>) -> Vec<F::Output> {
+/// Runs the futures concurrently on the current task, keeping their order.
+pub(crate) async fn join_all<F: std::future::Future>(futures: Vec<F>) -> Vec<F::Output> {
     let mut futures: Vec<_> = futures.into_iter().map(Box::pin).collect();
     let mut results: Vec<Option<F::Output>> = futures.iter().map(|_| None).collect();
     std::future::poll_fn(|cx| {

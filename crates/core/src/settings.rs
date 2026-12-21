@@ -56,6 +56,9 @@ pub struct Settings {
     pub winget_enabled: bool,
     pub scoop_enabled: bool,
     pub chocolatey_enabled: bool,
+    pub cargo_enabled: bool,
+    pub npm_enabled: bool,
+    pub pip_enabled: bool,
     /// Show Microsoft Store / MSIX packages (many are part of Windows).
     pub show_msix: bool,
     pub sidebar_collapsed: bool,
@@ -74,6 +77,9 @@ impl Default for Settings {
             winget_enabled: true,
             scoop_enabled: true,
             chocolatey_enabled: true,
+            cargo_enabled: true,
+            npm_enabled: true,
+            pip_enabled: true,
             show_msix: false,
             sidebar_collapsed: false,
         }

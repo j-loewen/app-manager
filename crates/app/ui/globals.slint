@@ -24,6 +24,14 @@ export struct AppItem {
     location: string,
 }
 
+/// One package manager in the sidebar's Sources section.
+export struct SourceNav {
+    page: string,
+    label: string,
+    count: int,
+    available: bool,
+}
+
 export struct HistoryItem {
     time: string,
     app: string,
@@ -99,13 +107,14 @@ export global AppState {
     in property <int> count-updates;
     in property <int> count-github;
     in property <int> count-ignored;
-    in property <int> count-winget;
-    in property <int> count-scoop;
-    in property <int> count-choco;
+    in property <[SourceNav]> sources;
     in property <int> count-local;
     in property <bool> winget-available: true;
     in property <bool> scoop-available;
     in property <bool> choco-available;
+    in property <bool> cargo-available;
+    in property <bool> npm-available;
+    in property <bool> pip-available;
     // Status
     in property <bool> busy;
     in property <string> status;
@@ -174,6 +183,9 @@ export global SettingsState {
     in-out property <bool> winget-enabled: true;
     in-out property <bool> scoop-enabled: true;
     in-out property <bool> choco-enabled: true;
+    in-out property <bool> cargo-enabled: true;
+    in-out property <bool> npm-enabled: true;
+    in-out property <bool> pip-enabled: true;
     in-out property <bool> show-msix;
     in property <string> data-folder;
     in property <string> version;

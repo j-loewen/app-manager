@@ -2,11 +2,14 @@
 
 #[cfg(windows)]
 pub mod arp;
+pub mod cargo;
 pub mod chocolatey;
 pub mod engine;
 pub mod github;
 pub mod install;
 pub mod merge;
+pub mod npm;
+pub mod pip;
 pub mod process;
 pub mod running;
 pub mod scoop;
