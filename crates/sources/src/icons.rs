@@ -35,7 +35,8 @@ pub struct Msix {
 }
 
 impl Msix {
-    fn add(&mut self, full_name: &str, root: PathBuf, display_name: Option<&str>) {
+    /// Adds a package by its full name (`Name_Version_Arch_ResourceId_PublisherId`).
+    pub fn add(&mut self, full_name: &str, root: PathBuf, display_name: Option<&str>) {
         let family = crate::winget::msix_family(full_name).to_lowercase();
         if let Some(name) = full_name.split('_').next() {
             self.names.insert(name.to_lowercase(), family.clone());
