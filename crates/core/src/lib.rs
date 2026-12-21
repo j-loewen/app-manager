@@ -11,7 +11,6 @@ pub mod source;
 pub mod version;
 
 pub use identity::{
-    GithubBinding, InstallMethod, Override, ResolvedApp, SourceBinding, UpdatePolicy, UpdateTarget,
-    VersionDetection,
+    GithubBinding, InstallMethod, Override, ResolvedApp, SourceBinding, UpdatePolicy, UpdateTarget, VersionDetection,
 };
 pub use model::{Package, SourceKind};

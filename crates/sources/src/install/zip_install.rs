@@ -76,9 +76,8 @@ pub fn install_zip(archive: &Path, target: &Path, keep: &[String]) -> anyhow::Re
 
     remove_dir_if_exists(&backup)?;
     if target.exists() {
-        fs::rename(target, &backup).with_context(|| {
-            format!("could not replace {} — close the app and try again", target.display())
-        })?;
+        fs::rename(target, &backup)
+            .with_context(|| format!("could not replace {} — close the app and try again", target.display()))?;
     } else if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
     }

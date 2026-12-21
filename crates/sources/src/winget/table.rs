@@ -69,11 +69,8 @@ pub fn parse(output: &str) -> Table {
     };
     let header_cells = columns(header);
 
-    let data: Vec<Vec<(usize, char)>> = lines[sep + 1..]
-        .iter()
-        .take_while(|l| !l.trim().is_empty() && !is_separator(l))
-        .map(|l| columns(l))
-        .collect();
+    let data: Vec<Vec<(usize, char)>> =
+        lines[sep + 1..].iter().take_while(|l| !l.trim().is_empty() && !is_separator(l)).map(|l| columns(l)).collect();
 
     // Candidate column starts: a non-space after a space in the header.
     let mut starts = vec![0usize];
@@ -132,7 +129,13 @@ mod tests {
             &[21, 68, 15, 11],
             &[
                 &["Name", "Id", "Version", "Available", "Source"],
-                &["3D Viewer", "MSIX\\Microsoft.Microsoft3DViewer_7.2602.8012.0_x64__8wekyb3d8bbwe", "7.2602.8012.0", "", ""],
+                &[
+                    "3D Viewer",
+                    "MSIX\\Microsoft.Microsoft3DViewer_7.2602.8012.0_x64__8wekyb3d8bbwe",
+                    "7.2602.8012.0",
+                    "",
+                    "",
+                ],
                 &["Affinity", "Canva.Affinity", "3.2.3.4646", "3.3.4.5118", "winget"],
                 &["AlbumCraft", "ARP\\Machine\\X64\\{8719657C-5C5F-431B-897D-CD40BCA066F0}", "1.2.0", "", ""],
                 &["Magpie", "newdee.Magpie", "0.6.0", "0.6.18", "winget"],
@@ -167,7 +170,8 @@ mod tests {
 
     #[test]
     fn header_with_space_inside() {
-        let out = table(&[15, 15], &[&["Package Name", "Id", "Version"], &["Microsoft Edge", "Microsoft.Edge", "131.0"]]);
+        let out =
+            table(&[15, 15], &[&["Package Name", "Id", "Version"], &["Microsoft Edge", "Microsoft.Edge", "131.0"]]);
         let t = parse(&out);
         // "Name" is not a column: "Microsoft Edge" runs across that position.
         assert_eq!(t.headers, vec!["Package Name", "Id", "Version"]);
@@ -178,7 +182,11 @@ mod tests {
     fn wide_characters_and_truncation() {
         let out = table(
             &[15, 20],
-            &[&["Name", "Id", "Version"], &["微信", "Tencent.WeChat", "3.9.12"], &["Very long nam…", "Some.Very.Long.Id…", "1.0"]],
+            &[
+                &["Name", "Id", "Version"],
+                &["微信", "Tencent.WeChat", "3.9.12"],
+                &["Very long nam…", "Some.Very.Long.Id…", "1.0"],
+            ],
         );
         let t = parse(&out);
         assert_eq!(t.rows[0], vec!["微信", "Tencent.WeChat", "3.9.12"]);
@@ -187,7 +195,10 @@ mod tests {
 
     #[test]
     fn footer_and_no_table() {
-        let mut out = table(&[6, 8, 8, 10], &[&["Name", "Id", "Version", "Available", "Source"], &["Git", "Git.Git", "2.44.0", "2.47.1", "winget"]]);
+        let mut out = table(
+            &[6, 8, 8, 10],
+            &[&["Name", "Id", "Version", "Available", "Source"], &["Git", "Git.Git", "2.44.0", "2.47.1", "winget"]],
+        );
         out += "\r\n1 upgrades available.\r\n";
         assert_eq!(parse(&out).rows.len(), 1);
         assert_eq!(parse("No installed package found matching input criteria."), Table::default());

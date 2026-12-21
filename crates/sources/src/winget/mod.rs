@@ -108,11 +108,8 @@ impl WinGet {
         let what = what.to_string();
         let progress = progress.clone();
         process::run_streaming(&self.program, args, INSTALL_TIMEOUT, move |line| {
-            let fraction = percent
-                .captures(line)
-                .and_then(|c| c[1].parse::<f32>().ok())
-                .map(|p| p / 100.0)
-                .or_else(|| {
+            let fraction =
+                percent.captures(line).and_then(|c| c[1].parse::<f32>().ok()).map(|p| p / 100.0).or_else(|| {
                     let c = size.captures(line)?;
                     let (a, b) = (c[1].parse::<f32>().ok()?, c[2].parse::<f32>().ok()?);
                     (b > 0.0).then(|| (a / b).min(1.0))
@@ -130,7 +127,20 @@ impl WinGet {
     /// Adds a blocking pin so `winget upgrade --all` skips the package.
     pub async fn pin(&self, id: &str) -> anyhow::Result<()> {
         let out = self
-            .run(&["pin", "add", "--id", id, "--exact", "--blocking", "--force", "--disable-interactivity", "--accept-source-agreements"], LIST_TIMEOUT)
+            .run(
+                &[
+                    "pin",
+                    "add",
+                    "--id",
+                    id,
+                    "--exact",
+                    "--blocking",
+                    "--force",
+                    "--disable-interactivity",
+                    "--accept-source-agreements",
+                ],
+                LIST_TIMEOUT,
+            )
             .await?;
         anyhow::ensure!(out.success(), "winget pin failed: {}", out.tail(2));
         Ok(())
@@ -165,7 +175,10 @@ impl PackageSource for WinGet {
 
     async fn latest_version(&self, id: &str) -> anyhow::Result<Option<String>> {
         let out = self
-            .run(&["search", "--id", id, "--exact", "--accept-source-agreements", "--disable-interactivity"], LIST_TIMEOUT)
+            .run(
+                &["search", "--id", id, "--exact", "--accept-source-agreements", "--disable-interactivity"],
+                LIST_TIMEOUT,
+            )
             .await?;
         let table = table::parse(&out.stdout);
         Ok(table
@@ -179,8 +192,14 @@ impl PackageSource for WinGet {
     async fn update(&self, id: &str, progress: ProgressFn) -> anyhow::Result<()> {
         report(&progress, format!("Updating {id} with WinGet…"), None);
         let args = [
-            "upgrade", "--id", id, "--exact", "--silent",
-            "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity",
+            "upgrade",
+            "--id",
+            id,
+            "--exact",
+            "--silent",
+            "--accept-package-agreements",
+            "--accept-source-agreements",
+            "--disable-interactivity",
         ];
         let out = self.run_with_progress(&args, "WinGet", &progress).await?;
         tracing::info!("winget upgrade {id}: exit {:?}: {}", out.code, out.tail(3));
@@ -193,7 +212,8 @@ impl PackageSource for WinGet {
 
     async fn uninstall(&self, id: &str, progress: ProgressFn) -> anyhow::Result<()> {
         report(&progress, format!("Uninstalling {id} with WinGet…"), None);
-        let args = ["uninstall", "--id", id, "--exact", "--silent", "--accept-source-agreements", "--disable-interactivity"];
+        let args =
+            ["uninstall", "--id", id, "--exact", "--silent", "--accept-source-agreements", "--disable-interactivity"];
         let out = self.run_with_progress(&args, "WinGet", &progress).await?;
         anyhow::ensure!(out.success(), "WinGet uninstall failed (exit code {:?}): {}", out.code, out.tail(2));
         Ok(())

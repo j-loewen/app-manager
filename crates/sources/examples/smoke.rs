@@ -1,7 +1,7 @@
 //! Live check against this machine: registry + WinGet merge and a GitHub
 //! release lookup. `cargo run -p am-sources --example smoke [owner/repo]`
-use am_core::source::PackageSource;
 use am_core::GithubBinding;
+use am_core::source::PackageSource;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -24,7 +24,13 @@ async fn main() -> anyhow::Result<()> {
     let b = GithubBinding { repo: repo.clone(), asset_pattern: String::new(), ..Default::default() };
     let r = gh.latest(&b).await?.expect("release");
     let a = am_sources::github::pick_asset(&r, &b)?;
-    println!("github {repo}: {} -> {}, asset {:?}, sums {:?}", r.tag_name, r.version(), a.map(|a| &a.name), a.and_then(|a| am_sources::github::checksum_asset(&r, a)).map(|s| &s.name));
+    println!(
+        "github {repo}: {} -> {}, asset {:?}, sums {:?}",
+        r.tag_name,
+        r.version(),
+        a.map(|a| &a.name),
+        a.and_then(|a| am_sources::github::checksum_asset(&r, a)).map(|s| &s.name)
+    );
     println!("winget search newdee.Magpie: {:?}", winget.latest_version("newdee.Magpie").await?);
     Ok(())
 }

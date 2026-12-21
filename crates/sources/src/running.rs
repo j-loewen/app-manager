@@ -37,9 +37,10 @@ impl RunningApp {
                 continue;
             }
             if let Some(exe) = &p.exe
-                && !out.contains(exe) {
-                    out.push(exe.clone());
-                }
+                && !out.contains(exe)
+            {
+                out.push(exe.clone());
+            }
         }
         out
     }
@@ -61,7 +62,11 @@ impl RunningApp {
 pub fn snapshot() -> Vec<ProcInfo> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     let Ok(mut sys) = System::new() else { return Vec::new() };
-    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet));
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
+    );
     let own = std::process::id();
     sys.processes()
         .iter()
@@ -96,8 +101,21 @@ pub fn is_broad(dir: &Path) -> bool {
         return true;
     }
     const BROAD: [&str; 15] = [
-        "program files", "program files (x86)", "programs", "programdata", "appdata", "local", "roaming",
-        "locallow", "temp", "bin", "users", "common files", "windowsapps", "microsoft", "desktop",
+        "program files",
+        "program files (x86)",
+        "programs",
+        "programdata",
+        "appdata",
+        "local",
+        "roaming",
+        "locallow",
+        "temp",
+        "bin",
+        "users",
+        "common files",
+        "windowsapps",
+        "microsoft",
+        "desktop",
     ];
     BROAD.contains(&parts[parts.len() - 1])
 }
@@ -123,9 +141,10 @@ pub fn app_dirs(app: &ResolvedApp) -> Vec<PathBuf> {
         dirs.push(loc.clone());
     }
     if let Some(icon) = &p.icon_path
-        && let Some(parent) = icon.parent() {
-            dirs.push(parent.to_path_buf());
-        }
+        && let Some(parent) = icon.parent()
+    {
+        dirs.push(parent.to_path_buf());
+    }
     for cmd in [&p.quiet_uninstall_command, &p.uninstall_command].into_iter().flatten() {
         if let Some(parent) = command_exe(cmd).as_deref().and_then(Path::parent) {
             dirs.push(parent.to_path_buf());
@@ -133,9 +152,10 @@ pub fn app_dirs(app: &ResolvedApp) -> Vec<PathBuf> {
     }
     if let UpdateTarget::GitHub(b) = &app.target
         && let InstallMethod::Zip { target_dir, .. } = &b.method
-            && !target_dir.trim().is_empty() {
-                dirs.push(PathBuf::from(target_dir.trim()));
-            }
+        && !target_dir.trim().is_empty()
+    {
+        dirs.push(PathBuf::from(target_dir.trim()));
+    }
     let mut seen = HashSet::new();
     dirs.retain(|d| !is_broad(d) && seen.insert(lower_path(d)));
     dirs
@@ -225,7 +245,8 @@ async fn ask_to_close(pids: &[u32], force: bool) {
 /// then forcefully after `grace`. Fails when processes survive both.
 pub async fn close(app: &RunningApp, grace: Duration) -> anyhow::Result<()> {
     let pids: HashSet<u32> = app.processes.iter().map(|p| p.pid).collect();
-    let roots: Vec<u32> = app.processes.iter().filter(|p| !p.parent.is_some_and(|pp| pids.contains(&pp))).map(|p| p.pid).collect();
+    let roots: Vec<u32> =
+        app.processes.iter().filter(|p| !p.parent.is_some_and(|pp| pids.contains(&pp))).map(|p| p.pid).collect();
     ask_to_close(&roots, false).await;
     let start = Instant::now();
     while start.elapsed() < grace {
@@ -262,7 +283,10 @@ pub async fn reopen(executables: &[PathBuf]) -> Vec<String> {
             Err(anyhow::anyhow!("{} no longer exists", exe.display()))
         };
         if let Err(e) = result {
-            errors.push(format!("{}: {e:#}", exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+            errors.push(format!(
+                "{}: {e:#}",
+                exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+            ));
         }
     }
     errors
@@ -276,7 +300,12 @@ async fn reopen_msix(folder: &str) -> anyhow::Result<()> {
         "(Get-StartApps | Where-Object {{ $_.AppID -like {} }} | Select-Object -First 1).AppID",
         crate::process::ps_quote(&format!("{family}!*"))
     );
-    let out = crate::process::run("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", &script], Duration::from_secs(30)).await?;
+    let out = crate::process::run(
+        "powershell.exe",
+        &["-NoProfile", "-NonInteractive", "-Command", &script],
+        Duration::from_secs(30),
+    )
+    .await?;
     let aumid = out.stdout.trim();
     anyhow::ensure!(!aumid.is_empty(), "no Start menu entry for {family}");
     crate::process::run("explorer.exe", &[&format!("shell:AppsFolder\\{aumid}")], Duration::from_secs(30)).await?;
@@ -290,8 +319,9 @@ mod tests {
     use am_core::{GithubBinding, Override, Package, SourceBinding, SourceKind};
 
     fn proc(pid: u32, parent: Option<u32>, exe: &str) -> ProcInfo {
-        let exe = PathBuf::from(exe);
-        ProcInfo { pid, parent, name: exe.file_name().unwrap().to_string_lossy().into_owned(), exe: Some(exe) }
+        // Split on `\` by hand: these Windows paths are also tested on Linux.
+        let name = exe.rsplit('\\').next().unwrap().to_string();
+        ProcInfo { pid, parent, name, exe: Some(PathBuf::from(exe)) }
     }
 
     fn procs() -> Vec<ProcInfo> {
@@ -346,7 +376,14 @@ mod tests {
 
     #[test]
     fn msix_fingerprint_and_zip_target() {
-        let a = app(Package { fingerprint: "msix:ProtonPass_158qdr94jw63p".into(), name: "Something".into(), ..Default::default() }, Override::default());
+        let a = app(
+            Package {
+                fingerprint: "msix:ProtonPass_158qdr94jw63p".into(),
+                name: "Something".into(),
+                ..Default::default()
+            },
+            Override::default(),
+        );
         assert_eq!(matching(&a, &procs()).len(), 2);
 
         let ov = Override {
@@ -384,7 +421,15 @@ mod tests {
 
     #[test]
     fn short_names_do_not_match_by_executable() {
-        let a = app(Package { fingerprint: "winget:Git.Git".into(), name: "Git".into(), source_id: "Git.Git".into(), ..Default::default() }, Override::default());
+        let a = app(
+            Package {
+                fingerprint: "winget:Git.Git".into(),
+                name: "Git".into(),
+                source_id: "Git.Git".into(),
+                ..Default::default()
+            },
+            Override::default(),
+        );
         assert!(matching(&a, &procs()).is_empty(), "names under 4 letters are too ambiguous");
     }
 

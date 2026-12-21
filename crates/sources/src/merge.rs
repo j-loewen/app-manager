@@ -55,7 +55,11 @@ pub fn merge(registry: Vec<Package>, winget: Vec<Package>) -> Vec<Package> {
                     available_version: w.available_version,
                     source: w.source,
                     source_id: w.source_id,
-                    installed_version: if r.installed_version.is_empty() { w.installed_version } else { r.installed_version.clone() },
+                    installed_version: if r.installed_version.is_empty() {
+                        w.installed_version
+                    } else {
+                        r.installed_version.clone()
+                    },
                     ..r.clone()
                 });
             }

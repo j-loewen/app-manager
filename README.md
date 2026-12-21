@@ -1,5 +1,7 @@
 # App Manager
 
+[![CI](https://github.com/j-loewen/app-manager/actions/workflows/ci.yml/badge.svg)](https://github.com/j-loewen/app-manager/actions/workflows/ci.yml)
+
 Keeps installed apps up to date from WinGet and GitHub releases, in Rust with a Slint (Fluent) UI. Windows first; Linux follows.
 
 What is different from other WinGet front ends: when an app is matched to the wrong package (for example a self-built `Magpie` matched to `newdee.Magpie`), **Edit entry** lets you unlink it, link it to a GitHub repo or another WinGet id, rename it, and choose how its version is read. The correction is stored by the app's registry identity, so it survives rescans and updates.
@@ -38,6 +40,15 @@ Before an update, App Manager looks for the app's running processes: executables
 ## Status
 
 Phase 1 (shell, themes, views) and phase 2 (WinGet, registry, GitHub, overrides, manual and automatic updates, history) are implemented. Next: Scoop, Chocolatey, cargo/npm/pip (phase 3), then Linux sources (phase 4), then tray, notifications, app icons and packaging (phase 5).
+
+## Releases
+
+Pushing a tag `v<version>` that matches the version in `Cargo.toml` runs the tests and publishes `app-manager.exe` and a `SHA256SUMS` file as a GitHub release. Tags with a suffix, such as `v0.2.0-rc.1`, become prereleases.
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
 
 ## License
 

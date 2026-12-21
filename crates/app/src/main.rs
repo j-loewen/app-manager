@@ -70,7 +70,9 @@ fn view_from_index(i: i32) -> ViewMode {
 fn to_item(app: &ResolvedApp, busy: Option<&(String, f32)>) -> AppItem {
     let (r, g, b) = view::tint(&app.name);
     let location = match &app.target {
-        UpdateTarget::GitHub(bind) => bind.owner_repo().map(|(o, r)| format!("https://github.com/{o}/{r}")).unwrap_or_default(),
+        UpdateTarget::GitHub(bind) => {
+            bind.owner_repo().map(|(o, r)| format!("https://github.com/{o}/{r}")).unwrap_or_default()
+        }
         _ => app.package.install_location.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
     };
     let source_id = match app.target.id() {
@@ -111,7 +113,8 @@ fn rebuild(ui: &MainWindow) {
     let show_hidden = state.get_show_hidden();
     with_ui(|u| {
         let idx = view::select(&u.apps, page, &search, sort, show_hidden);
-        let items: Vec<AppItem> = idx.iter().map(|&i| to_item(&u.apps[i], u.busy.get(&u.apps[i].package.fingerprint))).collect();
+        let items: Vec<AppItem> =
+            idx.iter().map(|&i| to_item(&u.apps[i], u.busy.get(&u.apps[i].package.fingerprint))).collect();
         u.shown = idx.iter().map(|&i| u.apps[i].package.fingerprint.clone()).collect();
         u.model.set_vec(items);
         let c = view::counts(&u.apps);
@@ -296,7 +299,11 @@ fn init_logging(paths: &AppPaths) {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     match std::fs::File::create(paths.log_dir().join("app-manager.log")) {
         Ok(file) => {
-            let _ = tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false).with_writer(std::sync::Mutex::new(file)).try_init();
+            let _ = tracing_subscriber::fmt()
+                .with_env_filter(filter)
+                .with_ansi(false)
+                .with_writer(std::sync::Mutex::new(file))
+                .try_init();
         }
         Err(_) => {
             let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
@@ -449,7 +456,8 @@ fn wire_app_state(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Ha
         let eng = eng.clone();
         let id = id.to_string();
         h.spawn(async move {
-            eng.modify_override(id, |o| o.policy = if ignored { UpdatePolicy::Ignore } else { UpdatePolicy::Inherit }).await
+            eng.modify_override(id, |o| o.policy = if ignored { UpdatePolicy::Ignore } else { UpdatePolicy::Inherit })
+                .await
         });
     });
 
@@ -536,9 +544,10 @@ fn wire_app_state(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Ha
         let Some(app) = eng.app(&id) else { return };
         let item = to_item(&app, None);
         if let Err(e) = open::that_detached(item.location.as_str())
-            && let Some(ui) = weak.upgrade() {
-                show_notice(&ui, &format!("Could not open {}: {e}", item.location), true);
-            }
+            && let Some(ui) = weak.upgrade()
+        {
+            show_notice(&ui, &format!("Could not open {}: {e}", item.location), true);
+        }
     });
 
     let weak = ui.as_weak();
@@ -570,7 +579,11 @@ fn wire_edit(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle)
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak.upgrade() {
                         match result {
-                            Ok(_) => show_notice(&ui, &format!("Added {}. Use Update to install the latest release.", form.name.trim()), false),
+                            Ok(_) => show_notice(
+                                &ui,
+                                &format!("Added {}. Use Update to install the latest release.", form.name.trim()),
+                                false,
+                            ),
                             Err(e) => show_notice(&ui, &format!("Could not add the app: {e:#}"), true),
                         }
                     }
@@ -653,7 +666,11 @@ fn wire_edit(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle)
     let weak = ui.as_weak();
     es.on_browse_exe(move || {
         let Some(ui) = weak.upgrade() else { return };
-        if let Some(file) = rfd::FileDialog::new().set_title("Executable with the version").add_filter("Programs", &["exe", "dll"]).pick_file() {
+        if let Some(file) = rfd::FileDialog::new()
+            .set_title("Executable with the version")
+            .add_filter("Programs", &["exe", "dll"])
+            .pick_file()
+        {
             ui.global::<EditState>().set_version_path(file.display().to_string().into());
         }
     });
@@ -673,7 +690,9 @@ fn wire_settings(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Han
     let (eng, weak) = (engine.clone(), ui.as_weak());
     ss.on_export_data(move || {
         let Some(ui) = weak.upgrade() else { return };
-        let Some(path) = rfd::FileDialog::new().set_file_name("app-manager-entries.json").add_filter("JSON", &["json"]).save_file() else {
+        let Some(path) =
+            rfd::FileDialog::new().set_file_name("app-manager-entries.json").add_filter("JSON", &["json"]).save_file()
+        else {
             return;
         };
         match eng.export(&path) {
@@ -707,7 +726,6 @@ fn wire_settings(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Han
     let eng = engine.clone();
     ss.on_clear_history(move || eng.clear_history());
 }
-
 
 /// Starts an update, first asking to close apps that are running.
 fn request_update(weak: &slint::Weak<MainWindow>, engine: &Arc<Engine>, rt: &tokio::runtime::Handle, fps: Vec<String>) {
@@ -761,7 +779,13 @@ fn request_update(weak: &slint::Weak<MainWindow>, engine: &Arc<Engine>, rt: &tok
     });
 }
 
-fn start_update(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle, fps: Vec<String>, options: UpdateOptions) {
+fn start_update(
+    ui: &MainWindow,
+    engine: &Arc<Engine>,
+    rt: &tokio::runtime::Handle,
+    fps: Vec<String>,
+    options: UpdateOptions,
+) {
     if fps.is_empty() {
         return;
     }

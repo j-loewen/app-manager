@@ -15,7 +15,9 @@ pub enum SourceBinding {
     Auto,
     /// Never check this app for updates (wrong match that has no replacement).
     Unlinked,
-    WinGet { id: String },
+    WinGet {
+        id: String,
+    },
     GitHub(GithubBinding),
 }
 
@@ -47,10 +49,8 @@ impl Default for GithubBinding {
 impl GithubBinding {
     pub fn owner_repo(&self) -> Option<(&str, &str)> {
         let repo = self.repo.trim().trim_end_matches('/');
-        let repo = repo
-            .strip_prefix("https://github.com/")
-            .or_else(|| repo.strip_prefix("github.com/"))
-            .unwrap_or(repo);
+        let repo =
+            repo.strip_prefix("https://github.com/").or_else(|| repo.strip_prefix("github.com/")).unwrap_or(repo);
         let (owner, name) = repo.split_once('/')?;
         let name = name.split('/').next().unwrap_or(name).trim_end_matches(".git");
         (!owner.is_empty() && !name.is_empty()).then_some((owner, name))
@@ -135,11 +135,19 @@ pub enum UpdateTarget {
     None,
     /// `detected` is true when WinGet itself matched this id to the app, so
     /// WinGet's `Available` column applies.
-    WinGet { id: String, detected: bool },
-    MsStore { id: String },
+    WinGet {
+        id: String,
+        detected: bool,
+    },
+    MsStore {
+        id: String,
+    },
     GitHub(GithubBinding),
     /// Package managers added later (Scoop, Chocolatey, …), updated by id.
-    Other { kind: SourceKind, id: String },
+    Other {
+        kind: SourceKind,
+        id: String,
+    },
 }
 
 impl UpdateTarget {
@@ -156,7 +164,9 @@ impl UpdateTarget {
     pub fn id(&self) -> String {
         match self {
             UpdateTarget::None => String::new(),
-            UpdateTarget::WinGet { id, .. } | UpdateTarget::MsStore { id } | UpdateTarget::Other { id, .. } => id.clone(),
+            UpdateTarget::WinGet { id, .. } | UpdateTarget::MsStore { id } | UpdateTarget::Other { id, .. } => {
+                id.clone()
+            }
             UpdateTarget::GitHub(b) => b.repo.clone(),
         }
     }

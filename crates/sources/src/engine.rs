@@ -15,7 +15,9 @@ use am_core::identity::{self, target_for};
 use am_core::paths::AppPaths;
 use am_core::settings::{AutoUpdate, Settings};
 use am_core::source::{PackageSource, Progress, ProgressFn};
-use am_core::{GithubBinding, Override, Package, ResolvedApp, SourceKind, UpdatePolicy, UpdateTarget, VersionDetection};
+use am_core::{
+    GithubBinding, Override, Package, ResolvedApp, SourceKind, UpdatePolicy, UpdateTarget, VersionDetection,
+};
 use anyhow::Context;
 use std::collections::HashMap;
 use std::path::Path;
@@ -26,10 +28,19 @@ pub enum Event {
     /// The full, resolved app list.
     Apps(Vec<ResolvedApp>),
     /// An operation started or progressed. `fingerprint` is `None` for scans.
-    Progress { fingerprint: Option<String>, message: String, fraction: Option<f32> },
+    Progress {
+        fingerprint: Option<String>,
+        message: String,
+        fraction: Option<f32>,
+    },
     /// An operation finished.
-    Done { fingerprint: Option<String> },
-    Notice { error: bool, message: String },
+    Done {
+        fingerprint: Option<String>,
+    },
+    Notice {
+        error: bool,
+        message: String,
+    },
     History(Vec<HistoryEntry>),
     Sources(Vec<SourceStatus>),
 }
@@ -73,7 +84,9 @@ struct State {
 /// True when an update reported success but the app still reports the old
 /// version: typically an MSIX or self-updating app that finishes on restart.
 pub fn update_is_pending(old: &str, new: &str, target: &str) -> bool {
-    am_core::version::is_comparable(target) && !am_core::version::is_newer(new, old) && am_core::version::is_newer(target, new)
+    am_core::version::is_comparable(target)
+        && !am_core::version::is_newer(new, old)
+        && am_core::version::is_newer(target, new)
 }
 
 pub struct Engine {
@@ -211,17 +224,19 @@ impl Engine {
                         _ => None,
                     };
                     if let Some(version) = st.pending.get(&p.fingerprint)
-                        && am_core::version::is_newer(version, &app.installed_version) {
-                            // Installed already; running it again would not help.
-                            app.has_update = false;
-                            app.note = Some(format!("Update to {version} installed — restart {} to finish", app.name));
-                        }
+                        && am_core::version::is_newer(version, &app.installed_version)
+                    {
+                        // Installed already; running it again would not help.
+                        app.has_update = false;
+                        app.note = Some(format!("Update to {version} installed — restart {} to finish", app.name));
+                    }
                     app
                 })
                 .collect();
             // Drop pending entries that are active now.
             st.pending.retain(|fp, version| {
-                apps.iter().any(|a| &a.package.fingerprint == fp && am_core::version::is_newer(version, &a.installed_version))
+                apps.iter()
+                    .any(|a| &a.package.fingerprint == fp && am_core::version::is_newer(version, &a.installed_version))
             });
             st.apps = apps.clone();
             apps
@@ -316,7 +331,9 @@ impl Engine {
                 source_id: repo,
                 install_location: ov.and_then(|o| match &o.binding {
                     am_core::SourceBinding::GitHub(b) => match &b.method {
-                        am_core::InstallMethod::Zip { target_dir, .. } if !target_dir.is_empty() => Some(target_dir.into()),
+                        am_core::InstallMethod::Zip { target_dir, .. } if !target_dir.is_empty() => {
+                            Some(target_dir.into())
+                        }
                         _ => None,
                     },
                     _ => None,
@@ -391,15 +408,20 @@ impl Engine {
                 .iter()
                 .filter_map(|p| {
                     let ov = st.overrides.get(&p.fingerprint)?;
-                    matches!(ov.version_detection, VersionDetection::FileVersion { .. } | VersionDetection::Command { .. })
-                        .then(|| (p.fingerprint.clone(), ov.version_detection.clone()))
+                    matches!(
+                        ov.version_detection,
+                        VersionDetection::FileVersion { .. } | VersionDetection::Command { .. }
+                    )
+                    .then(|| (p.fingerprint.clone(), ov.version_detection.clone()))
                 })
                 .collect()
         };
         for (fp, detection) in jobs {
             let result = match &detection {
                 VersionDetection::FileVersion { path } => install::file_version(Path::new(&expand_env(path))).await,
-                VersionDetection::Command { command, regex } => install::command_version(&expand_env(command), regex).await,
+                VersionDetection::Command { command, regex } => {
+                    install::command_version(&expand_env(command), regex).await
+                }
                 _ => Ok(None),
             };
             let mut st = self.state();
@@ -423,8 +445,13 @@ impl Engine {
     pub async fn scheduled_check(self: &Arc<Self>) {
         let _guard = self.op.lock().await;
         self.refresh_locked().await;
-        let auto: Vec<String> =
-            self.state().apps.iter().filter(|a| a.has_update && a.auto_update).map(|a| a.package.fingerprint.clone()).collect();
+        let auto: Vec<String> = self
+            .state()
+            .apps
+            .iter()
+            .filter(|a| a.has_update && a.auto_update)
+            .map(|a| a.package.fingerprint.clone())
+            .collect();
         // Nobody is there to confirm closing an app: leave running apps for
         // the next check.
         let busy = self.running(&auto);
@@ -443,7 +470,10 @@ impl Engine {
     pub fn running(&self, fingerprints: &[String]) -> Vec<RunningApp> {
         let apps: Vec<ResolvedApp> = {
             let st = self.state();
-            fingerprints.iter().filter_map(|fp| st.apps.iter().find(|a| &a.package.fingerprint == fp).cloned()).collect()
+            fingerprints
+                .iter()
+                .filter_map(|fp| st.apps.iter().find(|a| &a.package.fingerprint == fp).cloned())
+                .collect()
         };
         if apps.is_empty() {
             return Vec::new();
@@ -452,14 +482,23 @@ impl Engine {
         apps.iter()
             .filter_map(|app| {
                 let processes = running::matching(app, &procs);
-                (!processes.is_empty()).then(|| RunningApp { fingerprint: app.package.fingerprint.clone(), name: app.name.clone(), processes })
+                (!processes.is_empty()).then(|| RunningApp {
+                    fingerprint: app.package.fingerprint.clone(),
+                    name: app.name.clone(),
+                    processes,
+                })
             })
             .collect()
     }
 
     /// Apps "Update all" would update.
     pub fn update_candidates(&self) -> Vec<String> {
-        self.state().apps.iter().filter(|a| a.has_update && !a.over.hidden).map(|a| a.package.fingerprint.clone()).collect()
+        self.state()
+            .apps
+            .iter()
+            .filter(|a| a.has_update && !a.over.hidden)
+            .map(|a| a.package.fingerprint.clone())
+            .collect()
     }
 
     /// Whether any app is set to update automatically on its own.
@@ -505,7 +544,13 @@ impl Engine {
                     progress(Progress { message: format!("Closing {}…", app.name), fraction: None });
                     if let Err(e) = running::close(&running, CLOSE_GRACE).await {
                         let message = format!("{e:#}");
-                        self.add_history(&app, action, &app.available_version.clone().unwrap_or_default(), false, &message);
+                        self.add_history(
+                            &app,
+                            action,
+                            &app.available_version.clone().unwrap_or_default(),
+                            false,
+                            &message,
+                        );
                         failed.push(format!("{}: {message}", app.name));
                         self.emit(Event::Done { fingerprint: Some(fp.clone()) });
                         continue;
@@ -604,7 +649,12 @@ impl Engine {
         }
     }
 
-    async fn install_github(&self, app: &ResolvedApp, binding: &GithubBinding, progress: ProgressFn) -> anyhow::Result<String> {
+    async fn install_github(
+        &self,
+        app: &ResolvedApp,
+        binding: &GithubBinding,
+        progress: ProgressFn,
+    ) -> anyhow::Result<String> {
         progress(Progress { message: format!("Looking up the latest release of {}…", binding.repo), fraction: None });
         let release = self.github.latest(binding).await?.context("the repo has no matching release")?;
         let asset = github::pick_asset(&release, binding)?
@@ -612,23 +662,25 @@ impl Engine {
             .clone();
         let slug = binding.repo.replace(['/', '\\', ':'], "_");
         let dir = self.paths.downloads_dir().join(slug);
-        let file = install::download(self.github.http(), &asset.browser_download_url, &dir, &asset.name, &progress).await?;
+        let file =
+            install::download(self.github.http(), &asset.browser_download_url, &dir, &asset.name, &progress).await?;
 
         if binding.verify_checksums
-            && let Some(sums) = github::checksum_asset(&release, &asset) {
-                progress(Progress { message: "Verifying the download…".into(), fraction: None });
-                let text = self.github.text(&sums.browser_download_url).await?;
-                match install::parse_sha256sums(&text, &asset.name) {
-                    Some(expected) => {
-                        let actual = install::sha256_file(&file).await?;
-                        if actual != expected {
-                            let _ = tokio::fs::remove_file(&file).await;
-                            anyhow::bail!("checksum mismatch for {} — the download was deleted", asset.name);
-                        }
+            && let Some(sums) = github::checksum_asset(&release, &asset)
+        {
+            progress(Progress { message: "Verifying the download…".into(), fraction: None });
+            let text = self.github.text(&sums.browser_download_url).await?;
+            match install::parse_sha256sums(&text, &asset.name) {
+                Some(expected) => {
+                    let actual = install::sha256_file(&file).await?;
+                    if actual != expected {
+                        let _ = tokio::fs::remove_file(&file).await;
+                        anyhow::bail!("checksum mismatch for {} — the download was deleted", asset.name);
                     }
-                    None => tracing::info!("{} lists no hash for {}", sums.name, asset.name),
                 }
+                None => tracing::info!("{} lists no hash for {}", sums.name, asset.name),
             }
+        }
 
         install::install(&file, &binding.method, &progress).await?;
         let _ = tokio::fs::remove_file(&file).await;
@@ -690,19 +742,26 @@ impl Engine {
             return;
         }
         self.state().overrides.insert(fingerprint.clone(), ov.clone());
-        if let Some(custom) = self.state().packages.iter_mut().find(|p| p.fingerprint == fingerprint && p.fingerprint.starts_with("github:"))
-            && let Some(name) = &ov.name {
-                custom.name = name.clone();
-            }
+        if let Some(custom) = self
+            .state()
+            .packages
+            .iter_mut()
+            .find(|p| p.fingerprint == fingerprint && p.fingerprint.starts_with("github:"))
+            && let Some(name) = &ov.name
+        {
+            custom.name = name.clone();
+        }
         if ov.winget_pin != old.winget_pin {
             if let Some(id) = &old.winget_pin
-                && let Err(e) = self.winget.unpin(id).await {
-                    self.notice(true, format!("{e:#}"));
-                }
+                && let Err(e) = self.winget.unpin(id).await
+            {
+                self.notice(true, format!("{e:#}"));
+            }
             if let Some(id) = &ov.winget_pin
-                && let Err(e) = self.winget.pin(id).await {
-                    self.notice(true, format!("{e:#}"));
-                }
+                && let Err(e) = self.winget.pin(id).await
+            {
+                self.notice(true, format!("{e:#}"));
+            }
         }
         self.resolve_all();
         self.check_targets(Some(&fingerprint)).await;
@@ -729,7 +788,11 @@ impl Engine {
             anyhow::bail!("not a GitHub binding");
         };
         let fp = custom_fingerprint(binding).context("enter the repo as owner/repo")?;
-        let name = if name.trim().is_empty() { binding.owner_repo().map(|(_, r)| r.to_string()).unwrap_or_default() } else { name };
+        let name = if name.trim().is_empty() {
+            binding.owner_repo().map(|(_, r)| r.to_string()).unwrap_or_default()
+        } else {
+            name
+        };
         if ov.version_detection == VersionDetection::Auto {
             ov.version_detection = VersionDetection::LastInstalled;
         }
@@ -780,7 +843,10 @@ impl Engine {
                     text.push_str(&format!(" · verified by {}", sums.name));
                 }
             }
-            None => text.push_str(&format!(" · no asset matches — available: {}", release.assets.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", "))),
+            None => text.push_str(&format!(
+                " · no asset matches — available: {}",
+                release.assets.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")
+            )),
         }
         Ok(text)
     }
@@ -799,7 +865,8 @@ impl Engine {
     }
 
     pub async fn import(self: &Arc<Self>, path: &Path) -> anyhow::Result<usize> {
-        let data: Export = serde_json::from_str(&std::fs::read_to_string(path)?).context("not an App Manager export file")?;
+        let data: Export =
+            serde_json::from_str(&std::fs::read_to_string(path)?).context("not an App Manager export file")?;
         let n = self.db().import(&data)?;
         self.refresh().await;
         Ok(n)
@@ -835,7 +902,10 @@ mod tests {
         let gh = UpdateTarget::GitHub(GithubBinding { repo: "J-Loewen/Magpie".into(), ..Default::default() });
         assert_eq!(lookup_key(&gh).as_deref(), Some("github:j-loewen/magpie:false"));
         assert_eq!(lookup_key(&UpdateTarget::WinGet { id: "A.B".into(), detected: true }), None);
-        assert_eq!(lookup_key(&UpdateTarget::WinGet { id: "A.B".into(), detected: false }).as_deref(), Some("winget:a.b"));
+        assert_eq!(
+            lookup_key(&UpdateTarget::WinGet { id: "A.B".into(), detected: false }).as_deref(),
+            Some("winget:a.b")
+        );
     }
 
     #[test]
@@ -864,7 +934,10 @@ mod tests {
     #[tokio::test]
     async fn join_all_keeps_order() {
         let futs = vec![
-            Box::pin(async { tokio::time::sleep(std::time::Duration::from_millis(20)).await; 1 }) as std::pin::Pin<Box<dyn std::future::Future<Output = i32> + Send>>,
+            Box::pin(async {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                1
+            }) as std::pin::Pin<Box<dyn std::future::Future<Output = i32> + Send>>,
             Box::pin(async { 2 }),
         ];
         assert_eq!(join_all(futs).await, vec![1, 2]);

@@ -141,10 +141,8 @@ impl Db {
             params![e.time, e.fingerprint, e.app, e.action, e.from_version, e.to_version, e.success, e.message],
         )?;
         // Keep the log bounded.
-        self.conn.execute(
-            "DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY id DESC LIMIT 2000)",
-            [],
-        )?;
+        self.conn
+            .execute("DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY id DESC LIMIT 2000)", [])?;
         Ok(())
     }
 
