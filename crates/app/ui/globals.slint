@@ -6,6 +6,9 @@ export struct AppItem {
     publisher: string,
     initial: string,
     tint: color,
+    /// The app's own icon; `has-icon` is false when there is none.
+    icon: image,
+    has-icon: bool,
     source: string,
     source-id: string,
     installed: string,

@@ -122,11 +122,19 @@ pub fn scan_root(root: &Path, global: bool, buckets: Option<&Path>) -> Vec<Packa
             available_version: available,
             source: SourceKind::Scoop,
             source_id: name,
+            icon_path: shortcut_exe(&manifest).map(|exe| current.join(exe)),
             install_location: Some(current),
             ..Default::default()
         });
     }
     out
+}
+
+/// The program of the manifest's first shortcut (`"shortcuts": [["app.exe",
+/// "App"]]`), for the app's icon.
+fn shortcut_exe(manifest: &serde_json::Value) -> Option<String> {
+    let exe = manifest["shortcuts"].get(0)?.get(0)?.as_str()?;
+    Some(exe.replace('\\', "/"))
 }
 
 /// True when Scoop reported an error, which it does not always signal with
