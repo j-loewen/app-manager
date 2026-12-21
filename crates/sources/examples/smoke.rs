@@ -1,5 +1,5 @@
-//! Live check against this machine: registry + WinGet merge, Chocolatey and
-//! Scoop when installed, and a GitHub release lookup.
+//! Live check against this machine: registry + WinGet merge, Chocolatey,
+//! Scoop, cargo, npm and pip when installed, and a GitHub release lookup.
 //! `cargo run -p am-sources --example smoke [owner/repo]`
 use am_core::source::PackageSource;
 use am_core::{GithubBinding, SourceKind};
@@ -25,7 +25,10 @@ async fn main() -> anyhow::Result<()> {
     let mut merged = merged;
     let choco = am_sources::chocolatey::Chocolatey::default();
     let scoop = am_sources::scoop::Scoop::detect();
-    for source in [&choco as &dyn PackageSource, &scoop] {
+    let cargo = am_sources::cargo::Cargo::detect();
+    let npm = am_sources::npm::Npm;
+    let pip = am_sources::pip::Pip::default();
+    for source in [&choco as &dyn PackageSource, &scoop, &cargo, &npm, &pip] {
         let kind = source.kind().label();
         if !source.is_available().await {
             println!("{kind}: not installed");
@@ -45,7 +48,10 @@ async fn main() -> anyhow::Result<()> {
         }
         merged = am_sources::merge::attach(merged, packages);
     }
-    for p in merged.iter().filter(|p| matches!(p.source, SourceKind::Chocolatey | SourceKind::Scoop)) {
+    println!("crates.io ripgrep: {:?}", cargo.latest_version("ripgrep").await?);
+    println!("npm view typescript: {:?}", npm.latest_version("typescript").await?);
+    println!("pip index pip: {:?}", pip.latest_version("pip").await?);
+    for p in merged.iter().filter(|p| matches!(p.source, SourceKind::Scoop | SourceKind::Npm | SourceKind::Pip)) {
         println!("  shown: {:<40} {:<10} {} {}", p.name, p.source.label(), p.source_id, p.fingerprint);
     }
     let gh = am_sources::github::GithubClient::new("")?;

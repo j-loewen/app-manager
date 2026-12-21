@@ -31,6 +31,8 @@ struct Ui {
     confirm: Option<Box<dyn FnOnce()>>,
     /// Update waiting for the running-apps dialog: all apps, running apps.
     pending_update: Option<(Vec<String>, Vec<String>)>,
+    /// Which package managers are installed, from the last scan.
+    sources: HashMap<am_core::SourceKind, bool>,
 }
 
 thread_local! {
@@ -122,9 +124,16 @@ fn rebuild(ui: &MainWindow) {
         state.set_count_updates(c.updates as i32);
         state.set_count_github(c.github as i32);
         state.set_count_ignored(c.ignored as i32);
-        state.set_count_winget(c.winget as i32);
-        state.set_count_scoop(c.scoop as i32);
-        state.set_count_choco(c.choco as i32);
+        let nav: Vec<SourceNav> = view::source_nav(&c, &u.sources)
+            .into_iter()
+            .map(|s| SourceNav {
+                page: s.page.into(),
+                label: s.kind.label().into(),
+                count: s.count as i32,
+                available: s.available,
+            })
+            .collect();
+        state.set_sources(ModelRc::new(VecModel::from(nav)));
         state.set_count_local(c.local as i32);
     });
     update_status(ui);
@@ -219,14 +228,19 @@ fn handle_event(ui: &MainWindow, event: Event) {
         }
         Event::Sources(sources) => {
             let state = ui.global::<AppState>();
-            for s in sources {
+            for s in &sources {
                 match s.kind {
                     am_core::SourceKind::WinGet => state.set_winget_available(s.available),
                     am_core::SourceKind::Scoop => state.set_scoop_available(s.available),
                     am_core::SourceKind::Chocolatey => state.set_choco_available(s.available),
+                    am_core::SourceKind::Cargo => state.set_cargo_available(s.available),
+                    am_core::SourceKind::Npm => state.set_npm_available(s.available),
+                    am_core::SourceKind::Pip => state.set_pip_available(s.available),
                     _ => {}
                 }
             }
+            with_ui(|u| u.sources = sources.iter().map(|s| (s.kind, s.available)).collect());
+            rebuild(ui);
         }
     }
 }
@@ -295,6 +309,9 @@ fn read_settings(ui: &MainWindow, base: &Settings) -> Settings {
         winget_enabled: s.get_winget_enabled(),
         scoop_enabled: s.get_scoop_enabled(),
         chocolatey_enabled: s.get_choco_enabled(),
+        cargo_enabled: s.get_cargo_enabled(),
+        npm_enabled: s.get_npm_enabled(),
+        pip_enabled: s.get_pip_enabled(),
         show_msix: s.get_show_msix(),
         view_mode: view_from_index(state.get_view_mode()),
         sort: view::sort_from_index(state.get_sort_index()),
@@ -340,6 +357,7 @@ fn main() -> anyhow::Result<()> {
             notice_timer: slint::Timer::default(),
             confirm: None,
             pending_update: None,
+            sources: HashMap::new(),
         })
     });
 
@@ -361,6 +379,9 @@ fn main() -> anyhow::Result<()> {
         s.set_winget_enabled(settings.winget_enabled);
         s.set_scoop_enabled(settings.scoop_enabled);
         s.set_choco_enabled(settings.chocolatey_enabled);
+        s.set_cargo_enabled(settings.cargo_enabled);
+        s.set_npm_enabled(settings.npm_enabled);
+        s.set_pip_enabled(settings.pip_enabled);
         s.set_show_msix(settings.show_msix);
         s.set_data_folder(paths.data_dir.display().to_string().into());
         s.set_version(env!("CARGO_PKG_VERSION").into());
@@ -530,15 +551,13 @@ fn wire_app_state(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Ha
         } else {
             let how = match &app.target {
                 UpdateTarget::WinGet { id, detected: true } => format!("WinGet uninstalls {id} silently."),
-                UpdateTarget::Other { kind: am_core::SourceKind::Scoop, id }
-                    if app.package.source_id.eq_ignore_ascii_case(id) =>
-                {
-                    format!("Scoop uninstalls {id}.")
-                }
-                UpdateTarget::Other { kind: am_core::SourceKind::Chocolatey, id }
-                    if app.package.source_id.eq_ignore_ascii_case(id) =>
-                {
-                    format!("Chocolatey uninstalls {id} (asks for administrator approval).")
+                UpdateTarget::Other { kind, id } if app.target.uses_detected_availability(&app.package) => {
+                    let admin = if *kind == am_core::SourceKind::Chocolatey {
+                        " (asks for administrator approval)"
+                    } else {
+                        ""
+                    };
+                    format!("{} uninstalls {id}{admin}.", kind.label())
                 }
                 _ => "The app's own uninstaller is started.".to_string(),
             };

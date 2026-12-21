@@ -4,6 +4,7 @@
 use am_core::settings::SortMode;
 use am_core::{ResolvedApp, SourceKind, UpdateTarget};
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -11,11 +12,25 @@ pub enum Page {
     Updates,
     GitHub,
     Ignored,
-    WinGet,
-    Scoop,
-    Chocolatey,
+    /// Apps updated through one package manager (see [`NAV_SOURCES`]).
+    Source(SourceKind),
     Local,
     Other,
+}
+
+/// The package managers in the sidebar's Sources section, in order.
+pub const NAV_SOURCES: [SourceKind; 6] = [
+    SourceKind::WinGet,
+    SourceKind::Scoop,
+    SourceKind::Chocolatey,
+    SourceKind::Cargo,
+    SourceKind::Npm,
+    SourceKind::Pip,
+];
+
+/// The page id of a source, e.g. `src-chocolatey`.
+pub fn source_page(kind: SourceKind) -> String {
+    format!("src-{}", kind.label().to_lowercase().replace(' ', "-"))
 }
 
 impl Page {
@@ -25,29 +40,53 @@ impl Page {
             "updates" => Page::Updates,
             "github" => Page::GitHub,
             "ignored" => Page::Ignored,
-            "src-winget" => Page::WinGet,
-            "src-scoop" => Page::Scoop,
-            "src-choco" => Page::Chocolatey,
             "src-local" => Page::Local,
-            _ => Page::Other,
+            _ => NAV_SOURCES.into_iter().find(|k| source_page(*k) == s).map(Page::Source).unwrap_or(Page::Other),
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
     pub installed: usize,
     pub updates: usize,
     pub github: usize,
     pub ignored: usize,
-    pub winget: usize,
-    pub scoop: usize,
-    pub choco: usize,
     pub local: usize,
+    /// Apps per package manager.
+    pub sources: HashMap<SourceKind, usize>,
 }
 
-fn is_winget(app: &ResolvedApp) -> bool {
-    matches!(app.target, UpdateTarget::WinGet { .. } | UpdateTarget::MsStore { .. })
+/// The sidebar source an app belongs to: Store apps count as WinGet.
+fn nav_kind(app: &ResolvedApp) -> SourceKind {
+    match app.target.kind() {
+        SourceKind::MsStore => SourceKind::WinGet,
+        kind => kind,
+    }
+}
+
+/// One entry of the sidebar's Sources section.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceNav {
+    pub kind: SourceKind,
+    pub page: String,
+    pub count: usize,
+    pub available: bool,
+}
+
+/// The Sources section: WinGet always (dimmed when missing), every other
+/// package manager when it is installed or still has apps.
+pub fn source_nav(counts: &Counts, available: &HashMap<SourceKind, bool>) -> Vec<SourceNav> {
+    NAV_SOURCES
+        .into_iter()
+        .map(|kind| SourceNav {
+            kind,
+            page: source_page(kind),
+            count: counts.sources.get(&kind).copied().unwrap_or(0),
+            available: available.get(&kind).copied().unwrap_or(kind == SourceKind::WinGet),
+        })
+        .filter(|s| s.kind == SourceKind::WinGet || s.available || s.count > 0)
+        .collect()
 }
 
 fn on_page(app: &ResolvedApp, page: Page) -> bool {
@@ -56,9 +95,7 @@ fn on_page(app: &ResolvedApp, page: Page) -> bool {
         Page::Updates => app.has_update,
         Page::GitHub => app.target.kind() == SourceKind::GitHub,
         Page::Ignored => app.ignored || app.over.hidden,
-        Page::WinGet => is_winget(app),
-        Page::Scoop => app.target.kind() == SourceKind::Scoop,
-        Page::Chocolatey => app.target.kind() == SourceKind::Chocolatey,
+        Page::Source(kind) => nav_kind(app) == kind,
         Page::Local => app.target == UpdateTarget::None,
     }
 }
@@ -75,9 +112,9 @@ pub fn counts(apps: &[ResolvedApp]) -> Counts {
         c.installed += 1;
         c.updates += a.has_update as usize;
         c.github += (a.target.kind() == SourceKind::GitHub) as usize;
-        c.winget += is_winget(a) as usize;
-        c.scoop += (a.target.kind() == SourceKind::Scoop) as usize;
-        c.choco += (a.target.kind() == SourceKind::Chocolatey) as usize;
+        if NAV_SOURCES.contains(&nav_kind(a)) {
+            *c.sources.entry(nav_kind(a)).or_default() += 1;
+        }
         c.local += (a.target == UpdateTarget::None) as usize;
     }
     c
@@ -188,6 +225,7 @@ mod tests {
             app("Alpha", SourceKind::Local, None, Override::default()),
             app("beta", SourceKind::WinGet, None, Override::default()),
             app("Hidden", SourceKind::WinGet, Some("2.0"), Override { hidden: true, ..Default::default() }),
+            app("tsc", SourceKind::Npm, None, Override::default()),
             app(
                 "Ignored",
                 SourceKind::WinGet,
@@ -200,10 +238,25 @@ mod tests {
     #[test]
     fn counts_exclude_hidden() {
         let c = counts(&sample());
-        assert_eq!(
-            c,
-            Counts { installed: 4, updates: 1, github: 0, ignored: 2, winget: 3, local: 1, ..Default::default() }
-        );
+        assert_eq!((c.installed, c.updates, c.github, c.ignored, c.local), (5, 1, 0, 2, 1));
+        assert_eq!(c.sources, HashMap::from([(SourceKind::WinGet, 3), (SourceKind::Npm, 1)]));
+    }
+
+    #[test]
+    fn source_pages_and_nav() {
+        for kind in NAV_SOURCES {
+            assert_eq!(Page::parse(&source_page(kind)), Page::Source(kind));
+        }
+        assert_eq!(source_page(SourceKind::Chocolatey), "src-chocolatey");
+        assert_eq!(Page::parse("src-local"), Page::Local);
+
+        let c = counts(&sample());
+        let available = HashMap::from([(SourceKind::Scoop, true), (SourceKind::Chocolatey, false)]);
+        let nav = source_nav(&c, &available);
+        let shown: Vec<(SourceKind, usize, bool)> = nav.iter().map(|s| (s.kind, s.count, s.available)).collect();
+        // WinGet always; Scoop because it is installed; npm because it has
+        // apps; Chocolatey, cargo and pip are neither.
+        assert_eq!(shown, [(SourceKind::WinGet, 3, true), (SourceKind::Scoop, 0, true), (SourceKind::Npm, 1, false)]);
     }
 
     #[test]
@@ -212,17 +265,22 @@ mod tests {
         let names = |idx: Vec<usize>| idx.into_iter().map(|i| apps[i].name.clone()).collect::<Vec<_>>();
         assert_eq!(
             names(select(&apps, Page::Installed, "", SortMode::UpdatesFirst, false)),
-            ["zeta", "Alpha", "beta", "Ignored"]
+            ["zeta", "Alpha", "beta", "Ignored", "tsc"]
         );
         assert_eq!(
             names(select(&apps, Page::Installed, "", SortMode::Name, false)),
-            ["Alpha", "beta", "Ignored", "zeta"]
+            ["Alpha", "beta", "Ignored", "tsc", "zeta"]
+        );
+        assert_eq!(names(select(&apps, Page::Source(SourceKind::Npm), "", SortMode::Name, false)), ["tsc"]);
+        assert_eq!(
+            names(select(&apps, Page::Source(SourceKind::WinGet), "", SortMode::Name, false)),
+            ["beta", "Ignored", "zeta"]
         );
         assert_eq!(names(select(&apps, Page::Updates, "", SortMode::Name, false)), ["zeta"]);
         assert_eq!(names(select(&apps, Page::Ignored, "", SortMode::Name, false)), ["Hidden", "Ignored"]);
         assert_eq!(names(select(&apps, Page::Local, "", SortMode::Name, false)), ["Alpha"]);
         assert_eq!(names(select(&apps, Page::Installed, "vendor.BE", SortMode::Name, false)), ["beta"]);
-        assert_eq!(select(&apps, Page::Installed, "", SortMode::Name, true).len(), 5);
+        assert_eq!(select(&apps, Page::Installed, "", SortMode::Name, true).len(), 6);
     }
 
     #[test]

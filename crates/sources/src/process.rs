@@ -64,50 +64,99 @@ pub async fn run_streaming(
     program: &str,
     args: &[&str],
     timeout: Duration,
+    on_line: impl FnMut(&str) + Send,
+) -> anyhow::Result<CmdOutput> {
+    stream(program, args, timeout, false, on_line).await
+}
+
+/// Like [`run_streaming`], but stderr lines are reported too (cargo, pip and
+/// npm print their progress there).
+pub async fn run_streaming_all(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+    on_line: impl FnMut(&str) + Send,
+) -> anyhow::Result<CmdOutput> {
+    stream(program, args, timeout, true, on_line).await
+}
+
+/// Splits output into lines at `\n` and `\r`, keeping the unfinished rest.
+#[derive(Default)]
+struct Lines {
+    all: Vec<u8>,
+    line: Vec<u8>,
+}
+
+impl Lines {
+    fn push(&mut self, bytes: &[u8], mut on_line: impl FnMut(&str)) {
+        self.all.extend_from_slice(bytes);
+        for &b in bytes {
+            if b == b'\n' || b == b'\r' {
+                if !self.line.is_empty() {
+                    on_line(String::from_utf8_lossy(&self.line).trim());
+                    self.line.clear();
+                }
+            } else {
+                self.line.push(b);
+            }
+        }
+    }
+
+    fn finish(&mut self, mut on_line: impl FnMut(&str)) -> String {
+        if !self.line.is_empty() {
+            on_line(String::from_utf8_lossy(&self.line).trim());
+            self.line.clear();
+        }
+        String::from_utf8_lossy(&self.all).into_owned()
+    }
+}
+
+async fn stream(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+    report_stderr: bool,
     mut on_line: impl FnMut(&str) + Send,
 ) -> anyhow::Result<CmdOutput> {
     let mut cmd = command(program);
     cmd.args(args).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let mut child = cmd.spawn().with_context(|| format!("could not start {program}"))?;
-    let mut stdout = child.stdout.take().context("no stdout")?;
-    let mut stderr = child.stderr.take().context("no stderr")?;
+    let stdout = child.stdout.take().context("no stdout")?;
+    let stderr = child.stderr.take().context("no stderr")?;
 
     let work = async {
-        let err_task = tokio::spawn(async move {
-            let mut buf = Vec::new();
-            let _ = stderr.read_to_end(&mut buf).await;
-            buf
-        });
-        let mut all = Vec::new();
-        let mut line = Vec::new();
-        let mut buf = [0u8; 4096];
-        loop {
-            let n = stdout.read(&mut buf).await?;
-            if n == 0 {
-                break;
-            }
-            all.extend_from_slice(&buf[..n]);
-            for &b in &buf[..n] {
-                if b == b'\n' || b == b'\r' {
-                    if !line.is_empty() {
-                        on_line(String::from_utf8_lossy(&line).trim());
-                        line.clear();
+        // Both pipes are read at the same time, so neither can fill up and
+        // block the program; chunks arrive here tagged with their pipe.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(bool, Vec<u8>)>();
+        fn reader(
+            mut pipe: impl AsyncReadExt + Unpin + Send + 'static,
+            is_err: bool,
+            tx: tokio::sync::mpsc::UnboundedSender<(bool, Vec<u8>)>,
+        ) {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = pipe.read(&mut buf).await {
+                    if n == 0 || tx.send((is_err, buf[..n].to_vec())).is_err() {
+                        break;
                     }
-                } else {
-                    line.push(b);
                 }
-            }
+            });
         }
-        if !line.is_empty() {
-            on_line(String::from_utf8_lossy(&line).trim());
+        reader(stdout, false, tx.clone());
+        reader(stderr, true, tx);
+        let (mut out, mut err) = (Lines::default(), Lines::default());
+        let mut ignore = |_: &str| {};
+        while let Some((is_err, bytes)) = rx.recv().await {
+            match (is_err, report_stderr) {
+                (false, _) => out.push(&bytes, &mut on_line),
+                (true, true) => err.push(&bytes, &mut on_line),
+                (true, false) => err.push(&bytes, &mut ignore),
+            }
         }
         let status = child.wait().await?;
-        let err = err_task.await.unwrap_or_default();
-        anyhow::Ok(CmdOutput {
-            code: status.code(),
-            stdout: String::from_utf8_lossy(&all).into_owned(),
-            stderr: String::from_utf8_lossy(&err).into_owned(),
-        })
+        let stdout = out.finish(&mut on_line);
+        let stderr = if report_stderr { err.finish(&mut on_line) } else { err.finish(&mut ignore) };
+        anyhow::Ok(CmdOutput { code: status.code(), stdout, stderr })
     };
     tokio::time::timeout(timeout, work)
         .await
@@ -297,6 +346,23 @@ mod tests {
         let text = read_log(&log);
         assert!(text.contains("it's here") && text.contains("second line"), "log: {text:?}");
         std::fs::remove_file(&log).unwrap();
+    }
+
+    #[tokio::test]
+    async fn streams_stdout_and_optionally_stderr() {
+        let (program, args): (&str, Vec<&str>) = if cfg!(windows) {
+            ("cmd.exe", vec!["/C", "echo out1& echo err1 1>&2& echo out2"])
+        } else {
+            ("sh", vec!["-c", "echo out1; echo err1 1>&2; echo out2"])
+        };
+        let mut seen = Vec::new();
+        let out = run_streaming(program, &args, Duration::from_secs(30), |l| seen.push(l.to_string())).await.unwrap();
+        assert_eq!(seen, ["out1", "out2"]);
+        assert_eq!(out.stderr.trim(), "err1");
+        let mut seen = Vec::new();
+        run_streaming_all(program, &args, Duration::from_secs(30), |l| seen.push(l.to_string())).await.unwrap();
+        seen.sort();
+        assert_eq!(seen, ["err1", "out1", "out2"]);
     }
 
     #[test]

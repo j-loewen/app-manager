@@ -178,6 +178,30 @@ export component SettingsPage inherits ScrollView {
                 }
             }
             FormRow {
+                label: "Cargo";
+                Switch {
+                    text: AppState.cargo-available ? "Enabled (apps installed with cargo install)" : "Enabled (Cargo was not found)";
+                    checked <=> SettingsState.cargo-enabled;
+                    toggled => { SettingsState.changed(); }
+                }
+            }
+            FormRow {
+                label: "npm";
+                Switch {
+                    text: AppState.npm-available ? "Enabled (global packages)" : "Enabled (npm was not found)";
+                    checked <=> SettingsState.npm-enabled;
+                    toggled => { SettingsState.changed(); }
+                }
+            }
+            FormRow {
+                label: "pip";
+                Switch {
+                    text: AppState.pip-available ? "Enabled (top-level packages of the default Python)" : "Enabled (pip was not found)";
+                    checked <=> SettingsState.pip-enabled;
+                    toggled => { SettingsState.changed(); }
+                }
+            }
+            FormRow {
                 label: "Microsoft Store / MSIX";
                 Switch {
                     text: "Show MSIX packages (many are part of Windows)";
