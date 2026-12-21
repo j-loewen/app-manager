@@ -1,5 +1,7 @@
 # App Manager
 
+[![CI](https://github.com/j-loewen/app-manager/actions/workflows/ci.yml/badge.svg)](https://github.com/j-loewen/app-manager/actions/workflows/ci.yml)
+
 Keeps installed apps up to date from WinGet and GitHub releases, in Rust with a Slint (Fluent) UI. Windows first; Linux follows.
 
 What is different from other WinGet front ends: when an app is matched to the wrong package (for example a self-built `Magpie` matched to `newdee.Magpie`), **Edit entry** lets you unlink it, link it to a GitHub repo or another WinGet id, rename it, and choose how its version is read. The correction is stored by the app's registry identity, so it survives rescans and updates.
