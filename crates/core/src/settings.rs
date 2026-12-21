@@ -62,6 +62,14 @@ pub struct Settings {
     /// Show Microsoft Store / MSIX packages (many are part of Windows).
     pub show_msix: bool,
     pub sidebar_collapsed: bool,
+    /// The close button hides the window to the tray, so scheduled checks
+    /// keep running.
+    pub close_to_tray: bool,
+    /// Toasts for new updates and automatic installs while the window is
+    /// hidden or minimized.
+    pub notifications: bool,
+    /// The "still running in the tray" toast was shown once.
+    pub tray_hint_shown: bool,
 }
 
 impl Default for Settings {
@@ -82,6 +90,9 @@ impl Default for Settings {
             pip_enabled: true,
             show_msix: false,
             sidebar_collapsed: false,
+            close_to_tray: true,
+            notifications: true,
+            tray_hint_shown: false,
         }
     }
 }

@@ -187,6 +187,11 @@ export global SettingsState {
     in-out property <bool> npm-enabled: true;
     in-out property <bool> pip-enabled: true;
     in-out property <bool> show-msix;
+    /// Tray, autostart and toasts work here (Windows for now).
+    in property <bool> desktop-supported;
+    in-out property <bool> close-to-tray: true;
+    in-out property <bool> autostart;
+    in-out property <bool> notifications: true;
     in property <string> data-folder;
     in property <string> version;
 
@@ -195,6 +200,7 @@ export global SettingsState {
     callback import-data();
     callback open-data-folder();
     callback clear-history();
+    callback autostart-toggled(bool);
 }
 
 export global ConfirmState {

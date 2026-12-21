@@ -1,7 +1,10 @@
 // No console window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod desktop;
 mod edit;
+mod instance;
+mod notify;
 mod view;
 
 use am_core::paths::AppPaths;
@@ -10,7 +13,7 @@ use am_core::{Override, ResolvedApp, UpdatePolicy, UpdateTarget};
 use am_sources::engine::{Engine, Event, UpdateOptions};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -33,6 +36,7 @@ struct Ui {
     pending_update: Option<(Vec<String>, Vec<String>)>,
     /// Which package managers are installed, from the last scan.
     sources: HashMap<am_core::SourceKind, bool>,
+    tray: Option<desktop::Tray>,
 }
 
 thread_local! {
@@ -135,6 +139,9 @@ fn rebuild(ui: &MainWindow) {
             .collect();
         state.set_sources(ModelRc::new(VecModel::from(nav)));
         state.set_count_local(c.local as i32);
+        if let Some(tray) = &u.tray {
+            tray.set_updates(c.updates);
+        }
     });
     update_status(ui);
 }
@@ -313,6 +320,8 @@ fn read_settings(ui: &MainWindow, base: &Settings) -> Settings {
         npm_enabled: s.get_npm_enabled(),
         pip_enabled: s.get_pip_enabled(),
         show_msix: s.get_show_msix(),
+        close_to_tray: s.get_close_to_tray(),
+        notifications: s.get_notifications(),
         view_mode: view_from_index(state.get_view_mode()),
         sort: view::sort_from_index(state.get_sort_index()),
         ..base.clone()
@@ -336,8 +345,94 @@ fn init_logging(paths: &AppPaths) {
     }
 }
 
+/// Shows the window and brings it to the front.
+fn show_window(ui: &MainWindow) {
+    if let Err(e) = ui.show() {
+        tracing::warn!("could not show the window: {e}");
+        return;
+    }
+    ui.window().set_minimized(false);
+    // After the window exists again.
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(Duration::from_millis(50), move || {
+        if let Some(ui) = weak.upgrade() {
+            desktop::bring_to_front(ui.window());
+        }
+    });
+}
+
+/// Whether the user is looking at the window (then the in-app notice is
+/// enough and no toast is shown).
+fn window_in_view(ui: &MainWindow) -> bool {
+    ui.window().is_visible() && !ui.window().is_minimized()
+}
+
+fn toast(data_dir: &std::path::Path, weak: &slint::Weak<MainWindow>, title: &str, text: &str, page: &'static str) {
+    let weak = weak.clone();
+    desktop::toast(data_dir, title, text, move || {
+        let weak = weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                if !page.is_empty() {
+                    ui.global::<AppState>().set_page(page.into());
+                    rebuild(&ui);
+                }
+                show_window(&ui);
+            }
+        });
+    });
+}
+
+/// A check without the user: scheduled, or at sign-in. Announces new
+/// updates and automatic installs with a toast while the window is away.
+async fn background_check(engine: &Arc<Engine>, weak: &slint::Weak<MainWindow>, seen: &mut HashSet<String>) {
+    let settings = engine.settings();
+    if settings.auto_update == AutoUpdate::Off && !engine.has_auto_apps() {
+        engine.refresh().await;
+        return;
+    }
+    tracing::info!("scheduled update check");
+    let report = engine.scheduled_check().await;
+    let Some((title, text)) = notify::summary(&report, seen) else { return };
+    if !settings.notifications {
+        return;
+    }
+    let (weak, data_dir) = (weak.clone(), engine.paths().data_dir.clone());
+    let _ = slint::invoke_from_event_loop(move || {
+        if weak.upgrade().is_some_and(|ui| !window_in_view(&ui)) {
+            toast(&data_dir, &weak, &title, &text, "updates");
+        }
+    });
+}
+
 fn main() -> anyhow::Result<()> {
+    // --background: started at sign-in, stay in the tray. --quit: ask the
+    // running App Manager to exit and wait for it (used by the installer).
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let background = args.iter().any(|a| a == "--background");
+    let quit = args.iter().any(|a| a == "--quit");
     let paths = AppPaths::detect()?;
+    // Before logging, which would empty the running instance's log file.
+    let lock = paths.data_dir.join("instance");
+    let request = match (quit, background) {
+        (true, _) => instance::Request::Quit,
+        (false, true) => instance::Request::Ping,
+        (false, false) => instance::Request::Show,
+    };
+    let mut instance = match instance::claim(&lock, request, desktop::allow_foreground) {
+        Ok(instance::Claim::Running { pid }) => {
+            if quit && !instance::wait_for_exit(&lock, Duration::from_secs(15)) {
+                anyhow::bail!("App Manager (process {pid}) did not exit");
+            }
+            return Ok(());
+        }
+        Ok(instance::Claim::First(_)) if quit => return Ok(()),
+        Ok(instance::Claim::First(instance)) => Some(instance),
+        Err(e) => {
+            eprintln!("single-instance check failed: {e}");
+            None
+        }
+    };
     init_logging(&paths);
     let settings = Settings::load(&paths.settings_file());
 
@@ -358,6 +453,7 @@ fn main() -> anyhow::Result<()> {
             confirm: None,
             pending_update: None,
             sources: HashMap::new(),
+            tray: None,
         })
     });
 
@@ -383,6 +479,10 @@ fn main() -> anyhow::Result<()> {
         s.set_npm_enabled(settings.npm_enabled);
         s.set_pip_enabled(settings.pip_enabled);
         s.set_show_msix(settings.show_msix);
+        s.set_desktop_supported(desktop::SUPPORTED);
+        s.set_close_to_tray(settings.close_to_tray);
+        s.set_notifications(settings.notifications);
+        s.set_autostart(desktop::autostart_enabled());
         s.set_data_folder(paths.data_dir.display().to_string().into());
         s.set_version(env!("CARGO_PKG_VERSION").into());
     }
@@ -403,39 +503,136 @@ fn main() -> anyhow::Result<()> {
     wire_edit(&ui, &engine, &rt);
     wire_settings(&ui, &engine, &rt);
     wire_running(&ui, &engine, &rt);
+    wire_desktop(&ui, &engine, &rt, instance.as_mut());
     ui.global::<ConfirmState>().on_accepted(|| {
         if let Some(action) = with_ui(|u| u.confirm.take()) {
             action();
         }
     });
 
-    // Show the last scan immediately, then check in the background.
+    // Show the last scan immediately, then check in the background. At
+    // sign-in the first check waits a little, so it does not slow down the
+    // rest of the start.
     engine.load_cached();
-    {
+    if !background {
         let engine = engine.clone();
         rt.spawn(async move { engine.refresh().await });
     }
-    // Scheduled checks.
     {
-        let engine = engine.clone();
+        let (engine, weak) = (engine.clone(), ui.as_weak());
         rt.spawn(async move {
+            let mut seen = HashSet::new();
+            if background {
+                tokio::time::sleep(Duration::from_secs(90)).await;
+                background_check(&engine, &weak, &mut seen).await;
+            }
             let mut last = Instant::now();
             loop {
                 tokio::time::sleep(Duration::from_secs(60)).await;
                 let s = engine.settings();
                 let due = last.elapsed() >= Duration::from_secs(u64::from(s.check_interval_hours.max(1)) * 3600);
                 if due && (s.auto_update != AutoUpdate::Off || engine.has_auto_apps()) {
-                    tracing::info!("scheduled update check");
-                    engine.scheduled_check().await;
+                    background_check(&engine, &weak, &mut seen).await;
                     last = Instant::now();
                 }
             }
         });
     }
 
-    ui.run()?;
+    // Without a tray icon there is no way back to a hidden window.
+    if !(background && with_ui(|u| u.tray.is_some())) {
+        ui.show()?;
+    }
+    // Runs on while the window is hidden in the tray, until Quit.
+    slint::run_event_loop_until_quit()?;
+    let _ = ui.hide();
+    with_ui(|u| u.tray = None);
     runtime.shutdown_timeout(Duration::from_secs(2));
+    drop(instance);
     Ok(())
+}
+
+/// Tray icon, close-to-tray, autostart and second starts.
+fn wire_desktop(
+    ui: &MainWindow,
+    engine: &Arc<Engine>,
+    rt: &tokio::runtime::Handle,
+    instance: Option<&mut instance::Instance>,
+) {
+    if let Some(instance) = instance {
+        let weak = ui.as_weak();
+        instance.listen(move |request| {
+            let weak = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || match request {
+                instance::Request::Show => {
+                    if let Some(ui) = weak.upgrade() {
+                        show_window(&ui);
+                    }
+                }
+                instance::Request::Quit => {
+                    let _ = slint::quit_event_loop();
+                }
+                instance::Request::Ping => {}
+            });
+        });
+    }
+
+    if desktop::SUPPORTED {
+        let (eng, h, weak) = (engine.clone(), rt.clone(), ui.as_weak());
+        let tray = desktop::tray(move |action| {
+            let (eng, h, weak) = (eng.clone(), h.clone(), weak.clone());
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = weak.upgrade() else { return };
+                match action {
+                    desktop::TrayAction::Open => show_window(&ui),
+                    desktop::TrayAction::Check => {
+                        show_window(&ui);
+                        h.spawn(async move { eng.refresh().await });
+                    }
+                    desktop::TrayAction::UpdateAll => {
+                        show_window(&ui);
+                        ui.global::<AppState>().invoke_update_all();
+                    }
+                    desktop::TrayAction::Quit => {
+                        let _ = slint::quit_event_loop();
+                    }
+                }
+            });
+        });
+        match tray {
+            Ok(tray) => with_ui(|u| u.tray = Some(tray)),
+            Err(e) => tracing::warn!("no tray icon: {e:#}"),
+        }
+    }
+
+    let (eng, weak) = (engine.clone(), ui.as_weak());
+    ui.window().on_close_requested(move || {
+        let settings = eng.settings();
+        if !(settings.close_to_tray && with_ui(|u| u.tray.is_some())) {
+            let _ = slint::quit_event_loop();
+            return slint::CloseRequestResponse::HideWindow;
+        }
+        if !settings.tray_hint_shown {
+            toast(
+                &eng.paths().data_dir,
+                &weak,
+                "App Manager is still running",
+                "It checks for updates in the background. Quit it from the tray icon's menu.",
+                "",
+            );
+            eng.save_settings(Settings { tray_hint_shown: true, ..settings });
+        }
+        slint::CloseRequestResponse::HideWindow
+    });
+
+    let weak = ui.as_weak();
+    ui.global::<SettingsState>().on_autostart_toggled(move |on| {
+        let Some(ui) = weak.upgrade() else { return };
+        if let Err(e) = desktop::set_autostart(on) {
+            ui.global::<SettingsState>().set_autostart(desktop::autostart_enabled());
+            show_notice(&ui, &format!("Could not change the start with Windows setting: {e:#}"), true);
+        }
+    });
 }
 
 fn wire_app_state(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) {

@@ -53,9 +53,16 @@ Developer package managers, each with a switch in Settings. The sidebar shows a 
 
 Before an update, App Manager looks for the app's running processes: executables in its install, icon, uninstaller or ZIP folder, its MSIX package folder, or (when no folder is known) an executable named like the app. If any run, it asks to **Close and update** (close politely, end the app after 6 s, open it again afterwards), **Update anyway**, or skip the running apps. Scheduled auto-updates never close apps; running apps wait for the next check. After every update the version is checked again, and an update that only finishes after a restart is shown as such.
 
+## Tray and background (Windows)
+
+- Closing the window hides App Manager to the tray, so scheduled checks and automatic updates go on. The tray menu has Open, Check for updates, Update all and Quit; a left click opens the window. "Close button" in Settings turns this off.
+- "Start with Windows" in Settings starts App Manager in the tray when you sign in (`app-manager.exe --background`, in the `HKCU\…\Run` key; the MSIX starts through its `app-manager.exe` execution alias). The first check runs 90 seconds after sign-in.
+- While the window is hidden or minimized, a toast announces new updates (each version once) and the results of automatic updates. Clicking it opens the Updates page.
+- Only one App Manager runs per user: starting it again shows the running one. `app-manager.exe --quit` asks the running one to exit; the installer uses it before an upgrade and on uninstall.
+
 ## Status
 
-Phase 1 (shell, themes, views) and phase 2 (WinGet, registry, GitHub, overrides, manual and automatic updates, history) are implemented, and so is phase 3 (Scoop, Chocolatey, cargo, npm, pip). Next: Linux sources (phase 4), then tray, notifications, app icons and self-update (phase 5). Windows packages (ZIP, installer, MSIX) are built on every release.
+Phase 1 (shell, themes, views) and phase 2 (WinGet, registry, GitHub, overrides, manual and automatic updates, history) are implemented, and so is phase 3 (Scoop, Chocolatey, cargo, npm, pip). Phase 5 has started: the tray, autostart and notifications are in; app icons and self-update follow. Linux sources are phase 4. Windows packages (ZIP, installer, MSIX) are built on every release.
 
 ## Install
 
