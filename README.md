@@ -53,6 +53,16 @@ Developer package managers, each with a switch in Settings. The sidebar shows a 
 
 Before an update, App Manager looks for the app's running processes: executables in its install, icon, uninstaller or ZIP folder, its MSIX package folder, or (when no folder is known) an executable named like the app. If any run, it asks to **Close and update** (close politely, end the app after 6 s, open it again afterwards), **Update anyway**, or skip the running apps. Scheduled auto-updates never close apps; running apps wait for the next check. After every update the version is checked again, and an update that only finishes after a restart is shown as such.
 
+## App icons (Windows)
+
+Apps show their own icons. For each app, App Manager uses the first of these that exists:
+1. An MSIX package's logo; apps that WinGet matched to a store id are found by package name.
+2. The registry's `DisplayIcon`, or an MSI product's `ProductIcon`.
+3. The program in the install folder whose name matches the app.
+4. A Start menu shortcut with the app's name.
+
+Icons are extracted once at 64 px and cached as PNG files in `%LOCALAPPDATA%\AppManager\cache\icons`. An updated program gets its new icon. Apps without an icon keep the letter avatar.
+
 ## Tray and background (Windows)
 
 - Closing the window hides App Manager to the tray, so scheduled checks and automatic updates go on. The tray menu has Open, Check for updates, Update all and Quit; a left click opens the window. "Close button" in Settings turns this off.
@@ -62,7 +72,7 @@ Before an update, App Manager looks for the app's running processes: executables
 
 ## Status
 
-Phase 1 (shell, themes, views) and phase 2 (WinGet, registry, GitHub, overrides, manual and automatic updates, history) are implemented, and so is phase 3 (Scoop, Chocolatey, cargo, npm, pip). Phase 5 has started: the tray, autostart and notifications are in; app icons and self-update follow. Linux sources are phase 4. Windows packages (ZIP, installer, MSIX) are built on every release.
+Phase 1 (shell, themes, views) and phase 2 (WinGet, registry, GitHub, overrides, manual and automatic updates, history) are implemented, and so is phase 3 (Scoop, Chocolatey, cargo, npm, pip). Phase 5 has started: the tray, autostart, notifications and app icons are in; self-update follows. Linux sources are phase 4. Windows packages (ZIP, installer, MSIX) are built on every release.
 
 ## Install
 

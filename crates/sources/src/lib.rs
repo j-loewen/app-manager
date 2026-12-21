@@ -6,6 +6,7 @@ pub mod cargo;
 pub mod chocolatey;
 pub mod engine;
 pub mod github;
+pub mod icons;
 pub mod install;
 pub mod merge;
 pub mod npm;

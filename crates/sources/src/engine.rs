@@ -48,6 +48,8 @@ pub enum Event {
     },
     History(Vec<HistoryEntry>),
     Sources(Vec<SourceStatus>),
+    /// App icons as image files, by fingerprint (all of them each time).
+    Icons(HashMap<String, std::path::PathBuf>),
 }
 
 #[derive(Clone, Debug)]
@@ -126,6 +128,8 @@ pub struct Engine {
     github: GithubClient,
     state: Mutex<State>,
     op: tokio::sync::Mutex<()>,
+    /// One icon job at a time; a later one finds the earlier one's work cached.
+    icon_job: Arc<Mutex<()>>,
     sink: EventSink,
 }
 
@@ -172,6 +176,7 @@ impl Engine {
             github,
             state: Mutex::new(State::default()),
             op: tokio::sync::Mutex::new(()),
+            icon_job: Arc::new(Mutex::new(())),
             sink,
         }))
     }
@@ -230,6 +235,22 @@ impl Engine {
         }
         self.resolve_all();
         self.emit_history();
+        self.load_icons();
+    }
+
+    /// Finds the icons of the scanned apps on a thread (extracting new ones
+    /// takes a moment) and publishes them.
+    fn load_icons(&self) {
+        let packages = self.state().packages.clone();
+        let dir = self.paths.cache_dir.join("icons");
+        let (sink, job) = (self.sink.clone(), self.icon_job.clone());
+        std::thread::spawn(move || {
+            let _one_at_a_time = job.lock().unwrap_or_else(|e| e.into_inner());
+            let started = std::time::Instant::now();
+            let icons = crate::icons::resolve(&packages, &dir);
+            tracing::info!("{} app icons in {} ms", icons.len(), started.elapsed().as_millis());
+            sink(Event::Icons(icons));
+        });
     }
 
     /// Applies overrides to the current packages and publishes the result.
@@ -377,6 +398,7 @@ impl Engine {
         if let Err(e) = self.scan().await {
             self.notice(true, format!("Scan failed: {e:#}"));
         }
+        self.load_icons();
         progress(Progress { message: "Checking for updates…".into(), fraction: None });
         self.check_targets(None).await;
         self.detect_versions().await;

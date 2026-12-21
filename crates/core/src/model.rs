@@ -60,6 +60,10 @@ pub struct Package {
     pub source_id: String,
     pub install_location: Option<PathBuf>,
     pub icon_path: Option<PathBuf>,
+    /// Which icon in `icon_path` (an exe or dll can hold several): an index,
+    /// or a negative resource id, as in `DisplayIcon` values like `app.exe,-101`.
+    #[serde(default)]
+    pub icon_index: i32,
     pub uninstall_command: Option<String>,
     pub quiet_uninstall_command: Option<String>,
     /// Fingerprints of registry entries this package installed (Chocolatey

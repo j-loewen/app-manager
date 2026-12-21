@@ -37,6 +37,10 @@ struct Ui {
     /// Which package managers are installed, from the last scan.
     sources: HashMap<am_core::SourceKind, bool>,
     tray: Option<desktop::Tray>,
+    /// App icons by fingerprint, loaded from the engine's image files.
+    icons: HashMap<String, slint::Image>,
+    /// Loaded images by file, so a new icon list reloads only new files.
+    icon_files: HashMap<std::path::PathBuf, slint::Image>,
 }
 
 thread_local! {
@@ -73,7 +77,7 @@ fn view_from_index(i: i32) -> ViewMode {
     }
 }
 
-fn to_item(app: &ResolvedApp, busy: Option<&(String, f32)>) -> AppItem {
+fn to_item(app: &ResolvedApp, busy: Option<&(String, f32)>, icon: Option<&slint::Image>) -> AppItem {
     let (r, g, b) = view::tint(&app.name);
     let location = match &app.target {
         UpdateTarget::GitHub(bind) => {
@@ -91,6 +95,8 @@ fn to_item(app: &ResolvedApp, busy: Option<&(String, f32)>) -> AppItem {
         publisher: app.package.publisher.as_str().into(),
         initial: view::initial(&app.name).into(),
         tint: slint::Color::from_rgb_u8(r, g, b),
+        icon: icon.cloned().unwrap_or_default(),
+        has_icon: icon.is_some(),
         source: app.target.kind().label().into(),
         source_id: source_id.into(),
         installed: app.installed_version.as_str().into(),
@@ -110,6 +116,11 @@ fn to_item(app: &ResolvedApp, busy: Option<&(String, f32)>) -> AppItem {
     }
 }
 
+fn item(u: &Ui, app: &ResolvedApp) -> AppItem {
+    let fp = &app.package.fingerprint;
+    to_item(app, u.busy.get(fp), u.icons.get(fp))
+}
+
 /// Recomputes the visible list and the sidebar counts.
 fn rebuild(ui: &MainWindow) {
     let state = ui.global::<AppState>();
@@ -119,8 +130,7 @@ fn rebuild(ui: &MainWindow) {
     let show_hidden = state.get_show_hidden();
     with_ui(|u| {
         let idx = view::select(&u.apps, page, &search, sort, show_hidden);
-        let items: Vec<AppItem> =
-            idx.iter().map(|&i| to_item(&u.apps[i], u.busy.get(&u.apps[i].package.fingerprint))).collect();
+        let items: Vec<AppItem> = idx.iter().map(|&i| item(u, &u.apps[i])).collect();
         u.shown = idx.iter().map(|&i| u.apps[i].package.fingerprint.clone()).collect();
         u.model.set_vec(items);
         let c = view::counts(&u.apps);
@@ -151,7 +161,7 @@ fn refresh_row(fingerprint: &str) {
     with_ui(|u| {
         let Some(row) = u.shown.iter().position(|f| f == fingerprint) else { return };
         let Some(app) = u.apps.iter().find(|a| a.package.fingerprint == fingerprint) else { return };
-        u.model.set_row_data(row, to_item(app, u.busy.get(fingerprint)));
+        u.model.set_row_data(row, item(u, app));
     });
 }
 
@@ -247,6 +257,24 @@ fn handle_event(ui: &MainWindow, event: Event) {
                 }
             }
             with_ui(|u| u.sources = sources.iter().map(|s| (s.kind, s.available)).collect());
+            rebuild(ui);
+        }
+        Event::Icons(files) => {
+            with_ui(|u| {
+                let mut loaded = HashMap::new();
+                u.icons = files
+                    .into_iter()
+                    .filter_map(|(fp, file)| {
+                        let image = match loaded.get(&file).or_else(|| u.icon_files.get(&file)) {
+                            Some(image) => image.clone(),
+                            None => slint::Image::load_from_path(&file).ok()?,
+                        };
+                        loaded.insert(file, image.clone());
+                        Some((fp, image))
+                    })
+                    .collect();
+                u.icon_files = loaded;
+            });
             rebuild(ui);
         }
     }
@@ -454,6 +482,8 @@ fn main() -> anyhow::Result<()> {
             pending_update: None,
             sources: HashMap::new(),
             tray: None,
+            icons: HashMap::new(),
+            icon_files: HashMap::new(),
         })
     });
 
@@ -778,7 +808,7 @@ fn wire_app_state(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Ha
     let (eng, weak) = (engine.clone(), ui.as_weak());
     state.on_open_location(move |id| {
         let Some(app) = eng.app(&id) else { return };
-        let item = to_item(&app, None);
+        let item = to_item(&app, None, None);
         if let Err(e) = open::that_detached(item.location.as_str())
             && let Some(ui) = weak.upgrade()
         {

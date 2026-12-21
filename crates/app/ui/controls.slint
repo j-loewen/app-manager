@@ -50,15 +50,25 @@ export component IconButton inherits Rectangle {
 }
 
 /// Coloured letter tile standing in for an app icon.
+/// The app's icon, or its initial on a coloured square when it has none.
 export component Avatar inherits Rectangle {
     in property <string> letter;
     in property <color> tint;
+    in property <image> icon;
+    in property <bool> has-icon;
     in property <length> size: 36px;
     width: size;
     height: size;
     border-radius: size * 0.25;
-    background: tint;
-    Text {
+    background: has-icon ? transparent : tint;
+    if has-icon: Image {
+        source: icon;
+        width: size;
+        height: size;
+        image-fit: contain;
+        image-rendering: smooth;
+    }
+    if !has-icon: Text {
         text: letter;
         color: white;
         font-size: size * 0.45;
