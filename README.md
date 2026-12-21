@@ -39,7 +39,7 @@ Both are found automatically and can be turned off in Settings.
 
 - **Scoop:** apps and versions are read from Scoop's folders, and the latest versions from the local bucket manifests. A check runs `scoop update` (Scoop and its buckets) at most once an hour. Held apps (`scoop hold`) show no updates. Apps installed with `--global` ask for administrator approval when updated.
 - **Chocolatey:** packages are read from its `lib` folder, and updates from `choco outdated`. Chocolatey records which registry entries a package created, so an app installed through Chocolatey shows up once, as that registry entry, and updates through Chocolatey rather than WinGet. Pinned packages show no updates.
-- Chocolatey changes need administrator rights. All Chocolatey updates of one run go through one elevated `choco upgrade`, so Windows asks once. Scheduled auto-updates skip Chocolatey apps unless App Manager runs as administrator, because nobody is there to approve the prompt.
+- Chocolatey changes need administrator rights. All Chocolatey updates of one run go through one elevated `choco upgrade`, so Windows asks once. Scheduled auto-updates skip every update that would ask for administrator approval (Chocolatey, global Scoop apps, pip for a Python installed for all users) unless App Manager runs as administrator, because nobody is there to approve the prompt.
 
 ## cargo, npm and pip
 
@@ -47,7 +47,7 @@ Developer package managers, each with a switch in Settings. The sidebar shows a 
 
 - **cargo:** binaries installed with `cargo install`, read from `~/.cargo/.crates2.json`. Latest versions come from the crates.io sparse index. An update runs `cargo install` again with the same features, building from source. Crates from git, a path or another registry show no updates.
 - **npm:** global packages (`npm ls -g`), with updates from `npm outdated -g`. An update runs `npm install -g <name>@latest`.
-- **pip:** top-level packages of the default Python (`pip list --not-required`), so dependencies stay out of the list. Updates come from `pip list --outdated`. On Windows, the `py` launcher picks the interpreter, which avoids the Microsoft Store `python.exe` stub.
+- **pip:** top-level packages of the default Python (`pip list --not-required`), so dependencies stay out of the list. Updates come from `pip list --outdated`. On Windows, the `py` launcher picks the interpreter, which avoids the Microsoft Store `python.exe` stub. Before a change, App Manager asks Python where the package's files go and checks that it can write there, the scripts folder included. A Python installed for all users (such as Chocolatey's `C:\Python315`) gets one administrator prompt per run. Packages in the user site are updated with `--user`.
 
 ## Running apps
 

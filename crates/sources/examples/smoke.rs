@@ -51,6 +51,7 @@ async fn main() -> anyhow::Result<()> {
     println!("crates.io ripgrep: {:?}", cargo.latest_version("ripgrep").await?);
     println!("npm view typescript: {:?}", npm.latest_version("typescript").await?);
     println!("pip index pip: {:?}", pip.latest_version("pip").await?);
+    println!("pip needs admin for pip: {}", pip.needs_admin("pip").await);
     for p in merged.iter().filter(|p| matches!(p.source, SourceKind::Scoop | SourceKind::Npm | SourceKind::Pip)) {
         println!("  shown: {:<40} {:<10} {} {}", p.name, p.source.label(), p.source_id, p.fingerprint);
     }

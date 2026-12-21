@@ -231,6 +231,10 @@ impl PackageSource for Scoop {
         cfg!(windows) && self.roots.scoop_ps1().is_some()
     }
 
+    async fn needs_admin(&self, id: &str) -> bool {
+        self.is_global(id) && !process::is_elevated()
+    }
+
     async fn list_installed(&self) -> anyhow::Result<Vec<Package>> {
         self.refresh_buckets().await;
         let roots = self.roots.clone();
