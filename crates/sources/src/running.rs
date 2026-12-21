@@ -170,13 +170,16 @@ fn resolve_link(dir: &Path) -> Option<PathBuf> {
     if !std::fs::symlink_metadata(dir).ok()?.file_type().is_symlink() && !is_junction(dir) {
         return None;
     }
-    let target = std::fs::canonicalize(dir).ok()?;
-    // canonicalize gives `\\?\C:\…` on Windows; processes report `C:\…`.
-    let text = target.to_string_lossy();
-    Some(match text.strip_prefix(r"\\?\") {
+    std::fs::canonicalize(dir).ok().map(strip_verbatim)
+}
+
+/// canonicalize gives `\\?\C:\…` on Windows (with long names); processes
+/// report `C:\…`.
+fn strip_verbatim(path: PathBuf) -> PathBuf {
+    match path.to_string_lossy().strip_prefix(r"\\?\") {
         Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
-        _ => target,
-    })
+        _ => path,
+    }
 }
 
 #[cfg(windows)]
@@ -500,6 +503,8 @@ mod tests {
         );
         let dirs = app_dirs(&app);
         assert_eq!(dirs.len(), 2, "{dirs:?}");
+        // Processes report long names; %TEMP% may be a short 8.3 path (CI).
+        let version = strip_verbatim(std::fs::canonicalize(&version).unwrap());
         assert!(dirs.iter().any(|d| lower_path(d) == lower_path(&version)), "{dirs:?}");
         let procs = vec![proc(7, None, &version.join("tool.exe").to_string_lossy())];
         assert_eq!(matching(&app, &procs).len(), 1, "a process in the version folder belongs to the app");
