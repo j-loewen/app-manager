@@ -1,0 +1,69 @@
+name: Release
+
+# Pushing a tag such as v0.2.0 builds app-manager.exe and publishes it with a
+# SHA256SUMS file as a GitHub release. Tags with a suffix (v0.2.0-rc.1) become
+# prereleases. Running the workflow by hand only builds, as a dry run.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Check tag matches the crate version
+        id: version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 --locked \
+            | jq -r '.packages[] | select(.name == "app-manager") | .version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match the crate version $version (expected v$version)"
+            exit 1
+          fi
+
+      - name: Tests
+        run: cargo test --workspace --locked
+
+      - name: Release build
+        run: cargo build --release --locked -p app-manager
+
+      - name: Package
+        run: |
+          mkdir dist
+          cp target/release/app-manager.exe dist/
+          cd dist && sha256sum app-manager.exe > SHA256SUMS && cat SHA256SUMS
+
+      - name: Upload build (dry run)
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: app-manager-${{ steps.version.outputs.version }}-windows-x64
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Publish GitHub release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=(--verify-tag --generate-notes --title "App Manager $GITHUB_REF_NAME")
+          [[ "$GITHUB_REF_NAME" == *-* ]] && flags+=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" "${flags[@]}" dist/app-manager.exe dist/SHA256SUMS

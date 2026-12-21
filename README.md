@@ -41,6 +41,15 @@ Before an update, App Manager looks for the app's running processes: executables
 
 Phase 1 (shell, themes, views) and phase 2 (WinGet, registry, GitHub, overrides, manual and automatic updates, history) are implemented. Next: Scoop, Chocolatey, cargo/npm/pip (phase 3), then Linux sources (phase 4), then tray, notifications, app icons and packaging (phase 5).
 
+## Releases
+
+Pushing a tag `v<version>` that matches the version in `Cargo.toml` runs the tests and publishes `app-manager.exe` and a `SHA256SUMS` file as a GitHub release. Tags with a suffix, such as `v0.2.0-rc.1`, become prereleases.
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
 ## License
 
 GNU Affero General Public License v3.0, see [LICENSE](LICENSE).
