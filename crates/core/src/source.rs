@@ -41,4 +41,9 @@ pub trait PackageSource: Send + Sync {
         results
     }
     async fn uninstall(&self, id: &str, progress: ProgressFn) -> anyhow::Result<()>;
+    /// Whether changing a package shows an administrator prompt. Scheduled
+    /// updates skip those: nobody is there to approve it.
+    async fn needs_admin(&self, _id: &str) -> bool {
+        false
+    }
 }

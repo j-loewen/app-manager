@@ -2,12 +2,18 @@
 //! Only top-level packages are listed (`--not-required`): the ones somebody
 //! installed, not their dependencies. On Windows the `py` launcher picks the
 //! interpreter, which also avoids the Microsoft Store `python.exe` stub.
+//!
+//! Changes run with administrator rights when pip could not write a
+//! package's folders otherwise: an interpreter installed for all users, such
+//! as Chocolatey's `C:\Python315`, with no `Scripts` folder the user can
+//! create. Packages in the user site get `--user` instead.
 
 use crate::process;
 use am_core::source::{PackageSource, ProgressFn, report};
 use am_core::{Package, SourceKind};
 use async_trait::async_trait;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -61,6 +67,61 @@ pub fn parse_index_versions(text: &str) -> Option<String> {
     Some(line[start..end].trim().to_string()).filter(|v| !v.is_empty())
 }
 
+/// Asks the interpreter where a package's files go (`sys.argv[1]` is the
+/// package): `{"exe", "user", "dirs"}`.
+const LAYOUT_SCRIPT: &str = r#"import json, os, site, sys, sysconfig
+from importlib import metadata
+def norm(p):
+    return os.path.normcase(os.path.realpath(p))
+try:
+    where = norm(str(metadata.distribution(sys.argv[1]).locate_file("")))
+except Exception:
+    where = ""
+user = site.ENABLE_USER_SITE and where == norm(site.getusersitepackages())
+if user:
+    dirs = []
+else:
+    paths = sysconfig.get_paths()
+    dirs = [paths["purelib"], paths["platlib"], paths["scripts"]]
+print(json.dumps({"exe": sys.executable, "user": bool(user), "dirs": dirs}))
+"#;
+
+/// Where pip writes when it changes one package.
+#[derive(Debug, Default, PartialEq, serde::Deserialize)]
+pub struct Layout {
+    /// The interpreter's full path, so an elevated run uses the same one.
+    pub exe: String,
+    /// The package is in the user site: changes need `--user`.
+    pub user: bool,
+    /// site-packages and the scripts folder; empty for the user site.
+    pub dirs: Vec<PathBuf>,
+    /// pip cannot write `dirs` without administrator rights.
+    #[serde(skip)]
+    pub admin: bool,
+}
+
+pub fn parse_layout(text: &str) -> Option<Layout> {
+    serde_json::from_str(text.lines().rev().find(|l| l.trim_start().starts_with('{'))?).ok()
+}
+
+/// Whether this process can write to `dir`, or create it when it is missing.
+/// Tried for real: ACLs decide on Windows, not the read-only flag.
+pub fn writable(dir: &Path) -> bool {
+    let Some(existing) = dir.ancestors().find(|d| d.is_dir()) else { return false };
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let probe = existing.join(format!(".app-manager-probe-{}-{nanos}", std::process::id()));
+    if existing == dir {
+        let created = std::fs::OpenOptions::new().write(true).create_new(true).open(&probe).is_ok();
+        let _ = std::fs::remove_file(&probe);
+        created
+    } else {
+        // pip has to create the missing folder.
+        let created = std::fs::create_dir(&probe).is_ok();
+        let _ = std::fs::remove_dir(&probe);
+        created
+    }
+}
+
 impl Pip {
     /// The interpreter to run pip with, once found.
     async fn python(&self) -> Option<String> {
@@ -88,20 +149,62 @@ impl Pip {
         process::run(&python, &all, QUERY_TIMEOUT).await
     }
 
-    async fn change(&self, args: &[&str], progress: &ProgressFn) -> anyhow::Result<()> {
+    /// Where pip writes for `id`, and whether that needs administrator rights.
+    async fn layout(&self, id: &str) -> anyhow::Result<Layout> {
         let python = self.python().await.ok_or_else(|| anyhow::anyhow!("pip was not found"))?;
-        let mut all = vec!["-m", "pip"];
-        all.extend_from_slice(args);
-        all.extend(["--disable-pip-version-check", "--no-input"]);
-        let progress = progress.clone();
-        let out = process::run_streaming_all(&python, &all, CHANGE_TIMEOUT, move |line| {
-            if line.len() > 3 {
-                report(&progress, line.to_string(), None);
+        let out = process::run(&python, &["-c", LAYOUT_SCRIPT, id], QUERY_TIMEOUT).await?;
+        let mut layout = match parse_layout(&out.stdout) {
+            Some(layout) if out.success() && !layout.exe.is_empty() => layout,
+            // Unknown: run pip as before and let it report any problem.
+            _ => {
+                tracing::warn!("could not ask {python} where pip installs: {}", out.tail(2));
+                Layout { exe: python, ..Default::default() }
             }
-        })
-        .await?;
+        };
+        layout.admin = cfg!(windows)
+            && !process::is_elevated()
+            && tokio::task::spawn_blocking({
+                let dirs = layout.dirs.clone();
+                move || dirs.iter().any(|d| !writable(d))
+            })
+            .await
+            .unwrap_or(false);
+        Ok(layout)
+    }
+
+    /// Runs `python -m pip <args>` for packages that share `layout`.
+    async fn change(&self, layout: &Layout, args: &[&str], progress: &ProgressFn) -> anyhow::Result<()> {
+        let mut all: Vec<String> = ["-m", "pip"].iter().chain(args).map(|a| a.to_string()).collect();
+        all.extend(["--disable-pip-version-check".into(), "--no-input".into()]);
+        if layout.admin {
+            report(progress, "pip needs administrator approval for this Python", None);
+        }
+        let on_line = {
+            let progress = progress.clone();
+            move |line: &str| {
+                if line.len() > 3 {
+                    report(&progress, line.to_string(), None);
+                }
+            }
+        };
+        let out = if layout.admin {
+            let log = std::env::temp_dir().join(format!("app-manager-pip-{}.log", std::process::id()));
+            process::run_elevated(&layout.exe, &all, &log, CHANGE_TIMEOUT, on_line).await?
+        } else {
+            let refs: Vec<&str> = all.iter().map(String::as_str).collect();
+            process::run_streaming_all(&layout.exe, &refs, CHANGE_TIMEOUT, on_line).await?
+        };
         anyhow::ensure!(out.success(), "pip {} failed: {}", args[0], out.tail(2));
         Ok(())
+    }
+
+    async fn upgrade(&self, layout: &Layout, ids: &[&str], progress: &ProgressFn) -> anyhow::Result<()> {
+        let mut args = vec!["install", "--upgrade"];
+        if layout.user {
+            args.push("--user");
+        }
+        args.extend_from_slice(ids);
+        self.change(layout, &args, progress).await
     }
 }
 
@@ -159,11 +262,39 @@ impl PackageSource for Pip {
     }
 
     async fn update(&self, id: &str, progress: ProgressFn) -> anyhow::Result<()> {
-        self.change(&["install", "--upgrade", id], &progress).await
+        let layout = self.layout(id).await?;
+        self.upgrade(&layout, &[id], &progress).await
+    }
+
+    /// Packages that need administrator rights share one prompt.
+    async fn update_many(&self, ids: &[String], progress: ProgressFn) -> Vec<anyhow::Result<()>> {
+        let mut results: Vec<Option<anyhow::Result<()>>> = ids.iter().map(|_| None).collect();
+        let mut admin: Vec<(usize, Layout)> = Vec::new();
+        for (i, id) in ids.iter().enumerate() {
+            match self.layout(id).await {
+                Ok(layout) if layout.admin => admin.push((i, layout)),
+                Ok(layout) => results[i] = Some(self.upgrade(&layout, &[id], &progress).await),
+                Err(e) => results[i] = Some(Err(e)),
+            }
+        }
+        if let Some((_, layout)) = admin.first() {
+            let names: Vec<&str> = admin.iter().map(|(i, _)| ids[*i].as_str()).collect();
+            // pip installs all of them or none.
+            let outcome = self.upgrade(layout, &names, &progress).await.map_err(|e| format!("{e:#}"));
+            for (i, _) in &admin {
+                results[*i] = Some(outcome.clone().map_err(anyhow::Error::msg));
+            }
+        }
+        results.into_iter().map(|r| r.unwrap_or_else(|| Err(anyhow::anyhow!("not updated")))).collect()
     }
 
     async fn uninstall(&self, id: &str, progress: ProgressFn) -> anyhow::Result<()> {
-        self.change(&["uninstall", "-y", id], &progress).await
+        let layout = self.layout(id).await?;
+        self.change(&layout, &["uninstall", "-y", id], &progress).await
+    }
+
+    async fn needs_admin(&self, id: &str) -> bool {
+        self.layout(id).await.is_ok_and(|l| l.admin)
     }
 }
 
@@ -189,6 +320,31 @@ mod tests {
             r#"[{"name": "pip", "version": "26.3", "latest_version": "26.3.1", "latest_filetype": "wheel"}]"#;
         assert_eq!(parse_list(outdated)[0].2.as_deref(), Some("26.3.1"));
         assert!(parse_list("").is_empty());
+    }
+
+    #[test]
+    fn layouts() {
+        let system = r#"{"exe": "C:\\Python315\\python.exe", "user": false, "dirs": ["C:\\Python315\\Lib\\site-packages", "C:\\Python315\\Lib\\site-packages", "C:\\Python315\\Scripts"]}"#;
+        let layout = parse_layout(system).unwrap();
+        assert_eq!(layout.exe, r"C:\Python315\python.exe");
+        assert!(!layout.user && !layout.admin);
+        assert_eq!(layout.dirs.last().unwrap(), Path::new(r"C:\Python315\Scripts"));
+        let user =
+            parse_layout("some warning\n{\"exe\": \"/usr/bin/python3\", \"user\": true, \"dirs\": []}\n").unwrap();
+        assert!(user.user && user.dirs.is_empty());
+        assert_eq!(parse_layout("Traceback (most recent call last):"), None);
+    }
+
+    #[test]
+    fn writable_folders() {
+        let dir = std::env::temp_dir().join(format!("am-pip-writable-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(writable(&dir));
+        // Missing folders count when they can be created.
+        assert!(writable(&dir.join("Scripts").join("deeper")));
+        assert!(!dir.join("Scripts").exists(), "the check leaves nothing behind");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

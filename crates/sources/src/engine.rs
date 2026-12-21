@@ -303,6 +303,17 @@ impl Engine {
         }
     }
 
+    /// Whether updating an app shows an administrator prompt.
+    async fn needs_admin(&self, fingerprint: &str) -> bool {
+        match self.app(fingerprint).map(|a| a.target) {
+            Some(UpdateTarget::Other { kind, id }) => match self.manager(kind) {
+                Some(manager) => manager.needs_admin(&id).await,
+                None => false,
+            },
+            _ => false,
+        }
+    }
+
     /// Lists a package manager's packages; empty when it is missing or off.
     async fn scan_source(&self, source: &dyn PackageSource, enabled: bool) -> Vec<Package> {
         if !cfg!(windows) {
@@ -529,19 +540,21 @@ impl Engine {
             tracing::info!("auto-update skipped running apps: {}", names.join(", "));
             self.notice(false, format!("Not updated automatically while running: {}.", names.join(", ")));
         }
-        // Chocolatey always asks for administrator rights, and nobody is
-        // there to approve the prompt.
-        let (auto, needs_admin): (Vec<String>, Vec<String>) = auto.into_iter().partition(|fp| {
-            crate::process::is_elevated() || !self.app(fp).is_some_and(|a| a.target.kind() == SourceKind::Chocolatey)
-        });
+        // Nobody is there to approve an administrator prompt either.
+        let (mut ready, mut needs_admin) = (Vec::new(), Vec::new());
+        for fp in auto {
+            if self.needs_admin(&fp).await {
+                needs_admin.push(fp);
+            } else {
+                ready.push(fp);
+            }
+        }
+        let auto = ready;
         if !needs_admin.is_empty() {
             let names: Vec<String> = needs_admin.iter().filter_map(|fp| self.app(fp)).map(|a| a.name).collect();
             self.notice(
                 false,
-                format!(
-                    "Chocolatey updates need administrator approval; update them from the list: {}.",
-                    names.join(", ")
-                ),
+                format!("These updates need administrator approval; update them from the list: {}.", names.join(", ")),
             );
         }
         if !auto.is_empty() {

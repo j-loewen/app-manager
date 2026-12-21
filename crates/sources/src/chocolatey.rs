@@ -221,6 +221,10 @@ impl PackageSource for Chocolatey {
         cfg!(windows) && self.exe().is_ok_and(|e| e.is_file())
     }
 
+    async fn needs_admin(&self, _id: &str) -> bool {
+        !process::is_elevated()
+    }
+
     async fn list_installed(&self) -> anyhow::Result<Vec<Package>> {
         let root = self.root()?.to_path_buf();
         let mut packages = tokio::task::spawn_blocking(move || scan(&root)).await?;
