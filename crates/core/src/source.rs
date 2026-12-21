@@ -31,5 +31,14 @@ pub trait PackageSource: Send + Sync {
     /// id the source did not detect itself.
     async fn latest_version(&self, id: &str) -> anyhow::Result<Option<String>>;
     async fn update(&self, id: &str, progress: ProgressFn) -> anyhow::Result<()>;
+    /// Updates several packages; one result per id, in order. Sources that
+    /// need administrator rights override this to ask only once.
+    async fn update_many(&self, ids: &[String], progress: ProgressFn) -> Vec<anyhow::Result<()>> {
+        let mut results = Vec::with_capacity(ids.len());
+        for id in ids {
+            results.push(self.update(id, progress.clone()).await);
+        }
+        results
+    }
     async fn uninstall(&self, id: &str, progress: ProgressFn) -> anyhow::Result<()>;
 }

@@ -156,9 +156,42 @@ pub fn app_dirs(app: &ResolvedApp) -> Vec<PathBuf> {
     {
         dirs.push(PathBuf::from(target_dir.trim()));
     }
+    // Scoop's `apps\<name>\current` is a junction to the version folder,
+    // and processes report the resolved path.
+    let resolved: Vec<PathBuf> = dirs.iter().filter_map(|d| resolve_link(d)).collect();
+    dirs.extend(resolved);
     let mut seen = HashSet::new();
     dirs.retain(|d| !is_broad(d) && seen.insert(lower_path(d)));
     dirs
+}
+
+/// The target of a folder that is a junction or symbolic link.
+fn resolve_link(dir: &Path) -> Option<PathBuf> {
+    if !std::fs::symlink_metadata(dir).ok()?.file_type().is_symlink() && !is_junction(dir) {
+        return None;
+    }
+    std::fs::canonicalize(dir).ok().map(strip_verbatim)
+}
+
+/// canonicalize gives `\\?\C:\…` on Windows (with long names); processes
+/// report `C:\…`.
+fn strip_verbatim(path: PathBuf) -> PathBuf {
+    match path.to_string_lossy().strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
+        _ => path,
+    }
+}
+
+#[cfg(windows)]
+fn is_junction(dir: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+}
+
+#[cfg(not(windows))]
+fn is_junction(_dir: &Path) -> bool {
+    false
 }
 
 /// Name hints: the app name and the last part of its package id.
@@ -437,5 +470,45 @@ mod tests {
     fn command_exe_parsing() {
         assert_eq!(command_exe(r#""C:\A B\un.exe" /S"#), Some(PathBuf::from(r"C:\A B\un.exe")));
         assert_eq!(command_exe(r"C:\x\un.exe /S"), Some(PathBuf::from(r"C:\x\un.exe")));
+    }
+
+    /// A Scoop app: its install location is the `current` junction.
+    #[cfg(windows)]
+    #[test]
+    fn junction_targets_count_as_app_folders() {
+        let base = std::env::temp_dir().join(format!("am-junction-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let version = base.join("apps").join("tool").join("2.0");
+        std::fs::create_dir_all(&version).unwrap();
+        let current = base.join("apps").join("tool").join("current");
+        let status = std::process::Command::new("cmd.exe")
+            .args(["/C", "mklink", "/J"])
+            .arg(&current)
+            .arg(&version)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let app = resolve(
+            &Package {
+                fingerprint: "scoop:tool".into(),
+                name: "tool".into(),
+                install_location: Some(current.clone()),
+                ..Default::default()
+            },
+            &Override::default(),
+            None,
+            None,
+            false,
+        );
+        let dirs = app_dirs(&app);
+        assert_eq!(dirs.len(), 2, "{dirs:?}");
+        // Processes report long names; %TEMP% may be a short 8.3 path (CI).
+        let version = strip_verbatim(std::fs::canonicalize(&version).unwrap());
+        assert!(dirs.iter().any(|d| lower_path(d) == lower_path(&version)), "{dirs:?}");
+        let procs = vec![proc(7, None, &version.join("tool.exe").to_string_lossy())];
+        assert_eq!(matching(&app, &procs).len(), 1, "a process in the version folder belongs to the app");
+        std::fs::remove_dir(&current).unwrap();
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

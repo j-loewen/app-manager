@@ -5,10 +5,12 @@
 //! check never runs while the user updates an app. Reading state and saving
 //! overrides do not wait for that lock.
 
+use crate::chocolatey::Chocolatey;
 use crate::github::{self, GithubClient};
 use crate::install;
-use crate::merge::merge;
+use crate::merge::{attach, merge};
 use crate::running::{self, RunningApp};
+use crate::scoop::Scoop;
 use crate::winget::WinGet;
 use am_core::db::{CustomEntry, Db, Export, HistoryEntry};
 use am_core::identity::{self, target_for};
@@ -75,7 +77,8 @@ struct State {
     /// Installed versions found by an override's version detection.
     detected: HashMap<String, String>,
     apps: Vec<ResolvedApp>,
-    winget_available: Option<bool>,
+    /// Whether each package manager is installed, once checked.
+    available: HashMap<SourceKind, bool>,
     /// Updates that installed but are not active yet (the app was running),
     /// by fingerprint → version that was installed.
     pending: HashMap<String, String>,
@@ -94,6 +97,8 @@ pub struct Engine {
     db: Mutex<Db>,
     settings: RwLock<Settings>,
     winget: WinGet,
+    scoop: Scoop,
+    choco: Chocolatey,
     github: GithubClient,
     state: Mutex<State>,
     op: tokio::sync::Mutex<()>,
@@ -106,6 +111,7 @@ fn lookup_key(target: &UpdateTarget) -> Option<String> {
     match target {
         UpdateTarget::GitHub(b) => Some(format!("github:{}:{}", b.repo.trim().to_lowercase(), b.include_prereleases)),
         UpdateTarget::WinGet { id, detected: false } => Some(format!("winget:{}", id.to_lowercase())),
+        UpdateTarget::Other { kind, id } => Some(format!("{}:{}", kind.label().to_lowercase(), id.to_lowercase())),
         _ => None,
     }
 }
@@ -134,6 +140,8 @@ impl Engine {
             db: Mutex::new(db),
             settings: RwLock::new(settings),
             winget: WinGet::default(),
+            scoop: Scoop::detect(),
+            choco: Chocolatey::default(),
             github,
             state: Mutex::new(State::default()),
             op: tokio::sync::Mutex::new(()),
@@ -221,6 +229,9 @@ impl Engine {
                     app.check_error = match lookup {
                         Some(Err(e)) => Some(e),
                         Some(Ok(None)) if matches!(target, UpdateTarget::GitHub(_)) => Some("no release found".into()),
+                        Some(Ok(None)) if matches!(target, UpdateTarget::Other { .. }) => {
+                            Some(format!("{} has no package {}", target.kind().label(), target.id()))
+                        }
                         _ => None,
                     };
                     if let Some(version) = st.pending.get(&p.fingerprint)
@@ -253,11 +264,52 @@ impl Engine {
 
     fn emit_sources(&self) {
         let settings = self.settings();
-        let winget_available = self.state().winget_available.unwrap_or(false);
+        let available = self.state().available.clone();
+        let status = |kind: SourceKind, enabled: bool| SourceStatus {
+            kind,
+            available: available.get(&kind).copied().unwrap_or(false),
+            enabled,
+        };
         self.emit(Event::Sources(vec![
-            SourceStatus { kind: SourceKind::WinGet, available: winget_available, enabled: settings.winget_enabled },
+            status(SourceKind::WinGet, settings.winget_enabled),
+            status(SourceKind::Scoop, settings.scoop_enabled),
+            status(SourceKind::Chocolatey, settings.chocolatey_enabled),
             SourceStatus { kind: SourceKind::GitHub, available: true, enabled: true },
         ]));
+    }
+
+    /// The package manager behind a source kind.
+    fn manager(&self, kind: SourceKind) -> Option<&dyn PackageSource> {
+        match kind {
+            SourceKind::WinGet | SourceKind::MsStore => Some(&self.winget),
+            SourceKind::Scoop => Some(&self.scoop),
+            SourceKind::Chocolatey => Some(&self.choco),
+            _ => None,
+        }
+    }
+
+    /// Lists a package manager's packages; empty when it is missing or off.
+    async fn scan_source(&self, source: &dyn PackageSource, enabled: bool) -> Vec<Package> {
+        if !cfg!(windows) {
+            return Vec::new();
+        }
+        let kind = source.kind();
+        let known = self.state().available.get(&kind).copied();
+        let available = match known {
+            Some(a) => a,
+            None => source.is_available().await,
+        };
+        self.state().available.insert(kind, available);
+        if !available || !enabled {
+            return Vec::new();
+        }
+        match source.list_installed().await {
+            Ok(packages) => packages,
+            Err(e) => {
+                self.notice(true, format!("{}: {e:#}", kind.label()));
+                Vec::new()
+            }
+        }
     }
 
     fn progress_fn(self: &Arc<Self>, fingerprint: Option<String>) -> ProgressFn {
@@ -290,27 +342,17 @@ impl Engine {
     }
 
     async fn scan(&self) -> anyhow::Result<()> {
-        #[cfg(windows)]
-        let registry = tokio::task::spawn_blocking(crate::arp::scan).await.unwrap_or_default();
-        #[cfg(not(windows))]
-        let registry: Vec<Package> = Vec::new();
-
-        let mut winget_pkgs = Vec::new();
-        if self.settings().winget_enabled && cfg!(windows) {
-            let known = self.state().winget_available;
-            let available = match known {
-                Some(a) => a,
-                None => self.winget.is_available().await,
-            };
-            self.state().winget_available = Some(available);
-            if available {
-                match self.winget.list_installed().await {
-                    Ok(p) => winget_pkgs = p,
-                    Err(e) => self.notice(true, format!("WinGet: {e:#}")),
-                }
-            }
-        }
-        let mut packages = merge(registry, winget_pkgs);
+        let settings = self.settings();
+        // The registry and every package manager are read at the same time.
+        let (registry, winget_pkgs, choco_pkgs, scoop_pkgs) = tokio::join!(
+            scan_registry(),
+            self.scan_source(&self.winget, settings.winget_enabled),
+            self.scan_source(&self.choco, settings.chocolatey_enabled),
+            self.scan_source(&self.scoop, settings.scoop_enabled),
+        );
+        let packages = merge(registry, winget_pkgs);
+        let packages = attach(packages, choco_pkgs);
+        let mut packages = attach(packages, scoop_pkgs);
 
         // User-added GitHub apps that are not in the registry.
         let (custom, overrides) = {
@@ -367,6 +409,9 @@ impl Engine {
                         return None;
                     }
                     let target = target_for(p, &ov);
+                    if target.uses_detected_availability(p) {
+                        return None;
+                    }
                     let key = lookup_key(&target)?;
                     seen.insert(key.clone()).then_some((key, target))
                 })
@@ -376,6 +421,10 @@ impl Engine {
             let result = match &target {
                 UpdateTarget::GitHub(b) => self.github.latest(b).await.map(|r| r.map(|r| r.version())),
                 UpdateTarget::WinGet { id, .. } => self.winget.latest_version(id).await,
+                UpdateTarget::Other { kind, id } => match self.manager(*kind) {
+                    Some(manager) => manager.latest_version(id).await,
+                    None => Ok(None),
+                },
                 _ => Ok(None),
             };
             (key, result.map_err(|e| format!("{e:#}")))
@@ -461,6 +510,21 @@ impl Engine {
             tracing::info!("auto-update skipped running apps: {}", names.join(", "));
             self.notice(false, format!("Not updated automatically while running: {}.", names.join(", ")));
         }
+        // Chocolatey always asks for administrator rights, and nobody is
+        // there to approve the prompt.
+        let (auto, needs_admin): (Vec<String>, Vec<String>) = auto.into_iter().partition(|fp| {
+            crate::process::is_elevated() || !self.app(fp).is_some_and(|a| a.target.kind() == SourceKind::Chocolatey)
+        });
+        if !needs_admin.is_empty() {
+            let names: Vec<String> = needs_admin.iter().filter_map(|fp| self.app(fp)).map(|a| a.name).collect();
+            self.notice(
+                false,
+                format!(
+                    "Chocolatey updates need administrator approval; update them from the list: {}.",
+                    names.join(", ")
+                ),
+            );
+        }
         if !auto.is_empty() {
             self.update_locked(&auto, "auto-update", &UpdateOptions::default()).await;
         }
@@ -534,41 +598,83 @@ impl Engine {
         let mut done: Vec<(ResolvedApp, String)> = Vec::new();
         let mut failed = Vec::new();
         let mut to_reopen: Vec<std::path::PathBuf> = Vec::new();
-        for fp in fingerprints {
-            let Some(app) = self.app(fp) else { continue };
-            let progress = self.progress_fn(Some(fp.clone()));
-            progress(Progress { message: "Waiting…".into(), fraction: None });
-            if options.close.contains(fp) {
-                // Look again: the app may have been closed or started meanwhile.
-                if let Some(running) = self.running(std::slice::from_ref(fp)).into_iter().next() {
-                    progress(Progress { message: format!("Closing {}…", app.name), fraction: None });
-                    if let Err(e) = running::close(&running, CLOSE_GRACE).await {
-                        let message = format!("{e:#}");
-                        self.add_history(
-                            &app,
-                            action,
-                            &app.available_version.clone().unwrap_or_default(),
-                            false,
-                            &message,
-                        );
-                        failed.push(format!("{}: {message}", app.name));
-                        self.emit(Event::Done { fingerprint: Some(fp.clone()) });
-                        continue;
+        let apps: Vec<ResolvedApp> = fingerprints.iter().filter_map(|fp| self.app(fp)).collect();
+        for app in &apps {
+            self.progress_fn(Some(app.package.fingerprint.clone()))(Progress {
+                message: "Waiting…".into(),
+                fraction: None,
+            });
+        }
+
+        // Scoop and Chocolatey get all their apps in one call (Chocolatey then
+        // asks for administrator rights once); WinGet and GitHub go one by one.
+        let mut batches: Vec<(SourceKind, Vec<ResolvedApp>)> = Vec::new();
+        let mut single = Vec::new();
+        for app in apps {
+            match &app.target {
+                UpdateTarget::Other { kind, .. } if self.manager(*kind).is_some() => {
+                    match batches.iter_mut().find(|(k, _)| k == kind) {
+                        Some((_, list)) => list.push(app),
+                        None => batches.push((*kind, vec![app])),
                     }
-                    if options.reopen {
-                        to_reopen.extend(running.main_executables());
+                }
+                _ => single.push(app),
+            }
+        }
+        for (kind, apps) in batches {
+            let mut ready = Vec::new();
+            for app in apps {
+                match self.close_for_update(&app, options, &mut to_reopen).await {
+                    Ok(()) => ready.push(app),
+                    Err(message) => {
+                        self.record_failure(&app, action, &message, &mut failed);
+                        self.emit(Event::Done { fingerprint: Some(app.package.fingerprint.clone()) });
                     }
                 }
             }
-            match self.update_one(&app, progress).await {
+            if ready.is_empty() {
+                continue;
+            }
+            let mut ids: Vec<String> = Vec::new();
+            for id in ready.iter().map(|a| a.target.id()) {
+                if !ids.iter().any(|i| i.eq_ignore_ascii_case(&id)) {
+                    ids.push(id);
+                }
+            }
+            let sinks: Vec<ProgressFn> =
+                ready.iter().map(|a| self.progress_fn(Some(a.package.fingerprint.clone()))).collect();
+            let progress: ProgressFn = Arc::new(move |p: Progress| {
+                for sink in &sinks {
+                    sink(p.clone());
+                }
+            });
+            let Some(manager) = self.manager(kind) else { continue };
+            let results = manager.update_many(&ids, progress).await;
+            for app in ready {
+                let id = app.target.id();
+                match ids.iter().position(|i| i.eq_ignore_ascii_case(&id)).and_then(|i| results.get(i)) {
+                    Some(Ok(())) => {
+                        let version = app.available_version.clone().unwrap_or_default();
+                        done.push((app.clone(), version));
+                    }
+                    Some(Err(e)) => self.record_failure(&app, action, &format!("{e:#}"), &mut failed),
+                    None => self.record_failure(&app, action, "no result from the package manager", &mut failed),
+                }
+                self.emit(Event::Done { fingerprint: Some(app.package.fingerprint.clone()) });
+            }
+        }
+        for app in single {
+            let fp = app.package.fingerprint.clone();
+            if let Err(message) = self.close_for_update(&app, options, &mut to_reopen).await {
+                self.record_failure(&app, action, &message, &mut failed);
+                self.emit(Event::Done { fingerprint: Some(fp) });
+                continue;
+            }
+            match self.update_one(&app, self.progress_fn(Some(fp.clone()))).await {
                 Ok(version) => done.push((app, version)),
-                Err(e) => {
-                    let message = format!("{e:#}");
-                    self.add_history(&app, action, &app.available_version.clone().unwrap_or_default(), false, &message);
-                    failed.push(format!("{}: {message}", app.name));
-                }
+                Err(e) => self.record_failure(&app, action, &format!("{e:#}"), &mut failed),
             }
-            self.emit(Event::Done { fingerprint: Some(fp.clone()) });
+            self.emit(Event::Done { fingerprint: Some(fp) });
         }
 
         // Rescan and check that the new versions are really there: installers
@@ -619,6 +725,34 @@ impl Engine {
         }
     }
 
+    /// Closes the app first when the user asked for it, and remembers what to
+    /// start again afterwards.
+    async fn close_for_update(
+        self: &Arc<Self>,
+        app: &ResolvedApp,
+        options: &UpdateOptions,
+        to_reopen: &mut Vec<std::path::PathBuf>,
+    ) -> Result<(), String> {
+        let fp = &app.package.fingerprint;
+        if !options.close.contains(fp) {
+            return Ok(());
+        }
+        // Look again: the app may have been closed or started meanwhile.
+        let Some(running) = self.running(std::slice::from_ref(fp)).into_iter().next() else { return Ok(()) };
+        let progress = self.progress_fn(Some(fp.clone()));
+        progress(Progress { message: format!("Closing {}…", app.name), fraction: None });
+        running::close(&running, CLOSE_GRACE).await.map_err(|e| format!("{e:#}"))?;
+        if options.reopen {
+            to_reopen.extend(running.main_executables());
+        }
+        Ok(())
+    }
+
+    fn record_failure(&self, app: &ResolvedApp, action: &str, message: &str, failed: &mut Vec<String>) {
+        self.add_history(app, action, &app.available_version.clone().unwrap_or_default(), false, message);
+        failed.push(format!("{}: {message}", app.name));
+    }
+
     fn add_history(&self, app: &ResolvedApp, action: &str, to: &str, success: bool, message: &str) {
         let entry = HistoryEntry {
             id: 0,
@@ -645,7 +779,13 @@ impl Engine {
             }
             UpdateTarget::GitHub(binding) => self.install_github(app, binding, progress).await,
             UpdateTarget::None => anyhow::bail!("{} has no update source", app.name),
-            UpdateTarget::Other { kind, .. } => anyhow::bail!("updating from {} is not supported yet", kind.label()),
+            UpdateTarget::Other { kind, id } => {
+                let manager = self
+                    .manager(*kind)
+                    .with_context(|| format!("updating from {} is not supported yet", kind.label()))?;
+                manager.update(id, progress).await?;
+                Ok(app.available_version.clone().unwrap_or_default())
+            }
         }
     }
 
@@ -706,6 +846,13 @@ impl Engine {
             }
             if let UpdateTarget::WinGet { id, detected: true } = &app.target {
                 return self.winget.uninstall(id, progress.clone()).await;
+            }
+            // Installed by Scoop or Chocolatey: let it remove its own records too.
+            if let UpdateTarget::Other { kind, id } = &app.target
+                && app.target.uses_detected_availability(&app.package)
+                && let Some(manager) = self.manager(*kind)
+            {
+                return manager.uninstall(id, progress.clone()).await;
             }
             let cmd = app
                 .package
@@ -874,6 +1021,13 @@ impl Engine {
 }
 
 /// Runs futures concurrently on the current task and collects their results.
+async fn scan_registry() -> Vec<Package> {
+    #[cfg(windows)]
+    return tokio::task::spawn_blocking(crate::arp::scan).await.unwrap_or_default();
+    #[cfg(not(windows))]
+    return Vec::new();
+}
+
 async fn join_all<F: std::future::Future>(futures: Vec<F>) -> Vec<F::Output> {
     let mut futures: Vec<_> = futures.into_iter().map(Box::pin).collect();
     let mut results: Vec<Option<F::Output>> = futures.iter().map(|_| None).collect();
@@ -906,6 +1060,8 @@ mod tests {
             lookup_key(&UpdateTarget::WinGet { id: "A.B".into(), detected: false }).as_deref(),
             Some("winget:a.b")
         );
+        let choco = UpdateTarget::Other { kind: SourceKind::Chocolatey, id: "Yarn".into() };
+        assert_eq!(lookup_key(&choco).as_deref(), Some("chocolatey:yarn"));
     }
 
     #[test]

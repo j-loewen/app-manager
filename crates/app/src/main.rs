@@ -123,6 +123,8 @@ fn rebuild(ui: &MainWindow) {
         state.set_count_github(c.github as i32);
         state.set_count_ignored(c.ignored as i32);
         state.set_count_winget(c.winget as i32);
+        state.set_count_scoop(c.scoop as i32);
+        state.set_count_choco(c.choco as i32);
         state.set_count_local(c.local as i32);
     });
     update_status(ui);
@@ -216,9 +218,13 @@ fn handle_event(ui: &MainWindow, event: Event) {
             ui.global::<AppState>().set_history(ModelRc::new(VecModel::from(items)));
         }
         Event::Sources(sources) => {
+            let state = ui.global::<AppState>();
             for s in sources {
-                if s.kind == am_core::SourceKind::WinGet {
-                    ui.global::<AppState>().set_winget_available(s.available);
+                match s.kind {
+                    am_core::SourceKind::WinGet => state.set_winget_available(s.available),
+                    am_core::SourceKind::Scoop => state.set_scoop_available(s.available),
+                    am_core::SourceKind::Chocolatey => state.set_choco_available(s.available),
+                    _ => {}
                 }
             }
         }
@@ -229,7 +235,7 @@ fn read_form(es: &EditState) -> edit::Form {
     edit::Form {
         name: es.get_name().into(),
         source_index: es.get_source_index(),
-        winget_id: es.get_winget_id().into(),
+        package_id: es.get_package_id().into(),
         repo: es.get_repo().into(),
         asset_pattern: es.get_asset_pattern().into(),
         method_index: es.get_method_index(),
@@ -250,7 +256,7 @@ fn read_form(es: &EditState) -> edit::Form {
 fn write_form(es: &EditState, f: &edit::Form) {
     es.set_name(f.name.as_str().into());
     es.set_source_index(f.source_index);
-    es.set_winget_id(f.winget_id.as_str().into());
+    es.set_package_id(f.package_id.as_str().into());
     es.set_repo(f.repo.as_str().into());
     es.set_asset_pattern(f.asset_pattern.as_str().into());
     es.set_method_index(f.method_index);
@@ -287,6 +293,8 @@ fn read_settings(ui: &MainWindow, base: &Settings) -> Settings {
         check_interval_hours: s.get_interval_hours().clamp(1, 168) as u32,
         github_token: s.get_github_token().trim().to_string(),
         winget_enabled: s.get_winget_enabled(),
+        scoop_enabled: s.get_scoop_enabled(),
+        chocolatey_enabled: s.get_choco_enabled(),
         show_msix: s.get_show_msix(),
         view_mode: view_from_index(state.get_view_mode()),
         sort: view::sort_from_index(state.get_sort_index()),
@@ -351,6 +359,8 @@ fn main() -> anyhow::Result<()> {
         s.set_interval_hours(settings.check_interval_hours as i32);
         s.set_github_token(settings.github_token.as_str().into());
         s.set_winget_enabled(settings.winget_enabled);
+        s.set_scoop_enabled(settings.scoop_enabled);
+        s.set_choco_enabled(settings.chocolatey_enabled);
         s.set_show_msix(settings.show_msix);
         s.set_data_folder(paths.data_dir.display().to_string().into());
         s.set_version(env!("CARGO_PKG_VERSION").into());
@@ -520,6 +530,16 @@ fn wire_app_state(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Ha
         } else {
             let how = match &app.target {
                 UpdateTarget::WinGet { id, detected: true } => format!("WinGet uninstalls {id} silently."),
+                UpdateTarget::Other { kind: am_core::SourceKind::Scoop, id }
+                    if app.package.source_id.eq_ignore_ascii_case(id) =>
+                {
+                    format!("Scoop uninstalls {id}.")
+                }
+                UpdateTarget::Other { kind: am_core::SourceKind::Chocolatey, id }
+                    if app.package.source_id.eq_ignore_ascii_case(id) =>
+                {
+                    format!("Chocolatey uninstalls {id} (asks for administrator approval).")
+                }
                 _ => "The app's own uninstaller is started.".to_string(),
             };
             cs.set_title(format!("Uninstall {}?", app.name).into());

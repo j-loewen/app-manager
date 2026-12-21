@@ -116,6 +116,20 @@ component Sidebar inherits Rectangle {
             selected: AppState.page == "src-winget";
             clicked => { AppState.page = "src-winget"; root.navigate(); }
         }
+        if AppState.scoop-available: NavButton {
+            icon: Icons.package;
+            label: "Scoop";
+            badge: AppState.count-scoop;
+            selected: AppState.page == "src-scoop";
+            clicked => { AppState.page = "src-scoop"; root.navigate(); }
+        }
+        if AppState.choco-available: NavButton {
+            icon: Icons.package;
+            label: "Chocolatey";
+            badge: AppState.count-choco;
+            selected: AppState.page == "src-choco";
+            clicked => { AppState.page = "src-choco"; root.navigate(); }
+        }
         NavButton {
             icon: Icons.monitor;
             label: "No update source";

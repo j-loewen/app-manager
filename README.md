@@ -2,9 +2,9 @@
 
 [![CI](https://github.com/j-loewen/app-manager/actions/workflows/ci.yml/badge.svg)](https://github.com/j-loewen/app-manager/actions/workflows/ci.yml)
 
-Keeps installed apps up to date from WinGet and GitHub releases, in Rust with a Slint (Fluent) UI. Windows first; Linux follows.
+Keeps installed apps up to date from WinGet, Scoop, Chocolatey and GitHub releases, in Rust with a Slint (Fluent) UI. Windows first; Linux follows.
 
-What is different from other WinGet front ends: when an app is matched to the wrong package (for example a self-built `Magpie` matched to `newdee.Magpie`), **Edit entry** lets you unlink it, link it to a GitHub repo or another WinGet id, rename it, and choose how its version is read. The correction is stored by the app's registry identity, so it survives rescans and updates.
+What is different from other WinGet front ends: when an app is matched to the wrong package (for example a self-built `Magpie` matched to `newdee.Magpie`), **Edit entry** lets you unlink it, link it to a GitHub repo or another WinGet id, Scoop app or Chocolatey package, rename it, and choose how its version is read. The correction is stored by the app's registry identity, so it survives rescans and updates.
 
 ## Run
 
@@ -12,7 +12,7 @@ What is different from other WinGet front ends: when an app is matched to the wr
 cargo run -p app-manager            # debug
 cargo build --release               # target/release/app-manager.exe
 cargo test --workspace
-cargo run -p am-sources --example smoke [owner/repo]   # live check of WinGet + GitHub on this PC
+cargo run -p am-sources --example smoke [owner/repo]   # live check of WinGet, Scoop, Chocolatey + GitHub on this PC
 ```
 
 ## Layout
@@ -20,7 +20,7 @@ cargo run -p am-sources --example smoke [owner/repo]   # live check of WinGet + 
 | Crate | Contents |
 |---|---|
 | `crates/core` (`am-core`) | Model, version comparison, identity and overrides, settings (TOML), SQLite storage |
-| `crates/sources` (`am-sources`) | Registry scan, WinGet CLI and table parser, GitHub releases, installers (EXE/MSI/MSIX/ZIP), merge, update engine |
+| `crates/sources` (`am-sources`) | Registry scan, WinGet CLI and table parser, Scoop, Chocolatey, GitHub releases, installers (EXE/MSI/MSIX/ZIP), merge, update engine |
 | `crates/app` (`app-manager`) | Slint UI (`ui/*.slint`) and the glue in `src/` |
 
 Data lives in `%LOCALAPPDATA%\AppManager\data` (database, logs) and `%APPDATA%\AppManager\config\settings.toml`.
@@ -33,13 +33,21 @@ Data lives in `%LOCALAPPDATA%\AppManager\data` (database, logs) and `%APPDATA%\A
 - Downloads are checked against `SHA256SUMS`, `checksums.txt` or `<asset>.sha256` when the release has one.
 - A GitHub token (Settings) raises the API limit from 60 to 5000 requests per hour.
 
+## Scoop and Chocolatey
+
+Both are found automatically and can be turned off in Settings.
+
+- **Scoop:** apps and versions are read from Scoop's folders, and the latest versions from the local bucket manifests. A check runs `scoop update` (Scoop and its buckets) at most once an hour. Held apps (`scoop hold`) show no updates. Apps installed with `--global` ask for administrator approval when updated.
+- **Chocolatey:** packages are read from its `lib` folder, and updates from `choco outdated`. Chocolatey records which registry entries a package created, so an app installed through Chocolatey shows up once, as that registry entry, and updates through Chocolatey rather than WinGet. Pinned packages show no updates.
+- Chocolatey changes need administrator rights. All Chocolatey updates of one run go through one elevated `choco upgrade`, so Windows asks once. Scheduled auto-updates skip Chocolatey apps unless App Manager runs as administrator, because nobody is there to approve the prompt.
+
 ## Running apps
 
 Before an update, App Manager looks for the app's running processes: executables in its install, icon, uninstaller or ZIP folder, its MSIX package folder, or (when no folder is known) an executable named like the app. If any run, it asks to **Close and update** (close politely, end the app after 6 s, open it again afterwards), **Update anyway**, or skip the running apps. Scheduled auto-updates never close apps; running apps wait for the next check. After every update the version is checked again, and an update that only finishes after a restart is shown as such.
 
 ## Status
 
-Phase 1 (shell, themes, views) and phase 2 (WinGet, registry, GitHub, overrides, manual and automatic updates, history) are implemented. Next: Scoop, Chocolatey, cargo/npm/pip (phase 3), then Linux sources (phase 4), then tray, notifications, app icons and self-update (phase 5). Windows packages (ZIP, installer, MSIX) are built on every release.
+Phase 1 (shell, themes, views) and phase 2 (WinGet, registry, GitHub, overrides, manual and automatic updates, history) are implemented, and phase 3 has started with Scoop and Chocolatey. Next: cargo/npm/pip (rest of phase 3), then Linux sources (phase 4), then tray, notifications, app icons and self-update (phase 5). Windows packages (ZIP, installer, MSIX) are built on every release.
 
 ## Install
 

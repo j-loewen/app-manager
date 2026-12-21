@@ -9,7 +9,8 @@ use am_core::{
 pub struct Form {
     pub name: String,
     pub source_index: i32,
-    pub winget_id: String,
+    /// WinGet id, Scoop app or Chocolatey package, depending on the source.
+    pub package_id: String,
     pub repo: String,
     pub asset_pattern: String,
     pub method_index: i32,
@@ -49,7 +50,10 @@ pub fn form_from(app: &ResolvedApp) -> Form {
     let p = &app.package;
     let mut f = Form {
         name: ov.name.clone().unwrap_or_else(|| p.name.clone()),
-        winget_id: if p.source == SourceKind::WinGet { p.source_id.clone() } else { String::new() },
+        package_id: match p.source {
+            SourceKind::WinGet | SourceKind::Scoop | SourceKind::Chocolatey => p.source_id.clone(),
+            _ => String::new(),
+        },
         installer_args: "/S".into(),
         verify: true,
         hidden: ov.hidden,
@@ -61,11 +65,19 @@ pub fn form_from(app: &ResolvedApp) -> Form {
         SourceBinding::Unlinked => f.source_index = 1,
         SourceBinding::WinGet { id } => {
             f.source_index = 2;
-            f.winget_id = id.clone();
+            f.package_id = id.clone();
         }
         SourceBinding::GitHub(b) => {
             f.source_index = 3;
             fill_github(&mut f, b);
+        }
+        SourceBinding::Scoop { id } => {
+            f.source_index = 4;
+            f.package_id = id.clone();
+        }
+        SourceBinding::Chocolatey { id } => {
+            f.source_index = 5;
+            f.package_id = id.clone();
         }
     }
     match &ov.version_detection {
@@ -129,12 +141,16 @@ pub fn override_from(
 ) -> Result<Override, String> {
     let binding = match form.source_index {
         1 => SourceBinding::Unlinked,
-        2 => {
-            let id = form.winget_id.trim();
-            if id.is_empty() {
-                return Err("Enter the WinGet package id (for example Git.Git).".into());
+        2 | 4 | 5 => {
+            let id = form.package_id.trim().to_string();
+            match (form.source_index, id.is_empty()) {
+                (2, true) => return Err("Enter the WinGet package id (for example Git.Git).".into()),
+                (4, true) => return Err("Enter the Scoop app name (for example 7zip).".into()),
+                (5, true) => return Err("Enter the Chocolatey package id (for example googlechrome).".into()),
+                (2, false) => SourceBinding::WinGet { id },
+                (4, false) => SourceBinding::Scoop { id },
+                _ => SourceBinding::Chocolatey { id },
             }
-            SourceBinding::WinGet { id: id.to_string() }
         }
         3 => {
             let method = match form.method_index {
@@ -237,7 +253,7 @@ mod tests {
         let app = magpie(Override::default());
         let mut form = form_from(&app);
         assert_eq!(form.source_index, 0);
-        assert_eq!(form.winget_id, "newdee.Magpie");
+        assert_eq!(form.package_id, "newdee.Magpie");
         assert!(detected_text(&app).contains("newdee.Magpie"));
 
         form.source_index = 3;
@@ -283,6 +299,22 @@ mod tests {
         assert!(override_from(&f, &base, "", None).is_err(), "winget id missing");
         let f = Form { version_index: 2, ..Default::default() };
         assert!(override_from(&f, &base, "", None).is_err(), "exe missing");
+    }
+
+    #[test]
+    fn scoop_and_chocolatey_bindings() {
+        let base = Override::default();
+        for (index, expected) in
+            [(4, SourceBinding::Scoop { id: "7zip".into() }), (5, SourceBinding::Chocolatey { id: "7zip".into() })]
+        {
+            let f = Form { source_index: index, package_id: " 7zip ".into(), ..Default::default() };
+            let ov = override_from(&f, &base, "", None).unwrap();
+            assert_eq!(ov.binding, expected);
+            let again = form_from(&magpie(ov));
+            assert_eq!((again.source_index, again.package_id.as_str()), (index, "7zip"));
+            let empty = Form { source_index: index, ..Default::default() };
+            assert!(override_from(&empty, &base, "", None).is_err(), "id missing for index {index}");
+        }
     }
 
     #[test]

@@ -76,6 +76,33 @@ pub fn merge(registry: Vec<Package>, winget: Vec<Package>) -> Vec<Package> {
     out
 }
 
+/// Folds the packages of another package manager (Chocolatey, Scoop) into
+/// the list. A package that installed registry entries takes them over:
+/// they keep their fingerprint and details, but update through that manager,
+/// which wins over a WinGet match because it installed the app. Packages
+/// without registry entries are added as entries of their own.
+pub fn attach(mut packages: Vec<Package>, managed: Vec<Package>) -> Vec<Package> {
+    let index: HashMap<String, usize> = packages.iter().enumerate().map(|(i, p)| (p.fingerprint.clone(), i)).collect();
+    for m in managed {
+        let owned: Vec<usize> = m.owns.iter().filter_map(|fp| index.get(fp).copied()).collect();
+        if owned.is_empty() {
+            packages.push(m);
+            continue;
+        }
+        for i in owned {
+            let p = &mut packages[i];
+            p.source = m.source;
+            p.source_id = m.source_id.clone();
+            // The manager compares its own package version, not the registry's.
+            p.installed_version = m.installed_version.clone();
+            p.available_version = m.available_version.clone();
+        }
+    }
+    let mut seen = HashSet::new();
+    packages.retain(|p| seen.insert(p.fingerprint.clone()));
+    packages
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,6 +169,47 @@ mod tests {
         let merged = merge(registry, vec![wg("Long.App", "A very long appl…", "3", None)]);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].source_id, "Long.App");
+    }
+
+    fn choco(id: &str, version: &str, available: Option<&str>, owns: &[&str]) -> Package {
+        Package {
+            fingerprint: format!("choco:{id}"),
+            name: id.into(),
+            installed_version: version.into(),
+            available_version: available.map(Into::into),
+            source: SourceKind::Chocolatey,
+            source_id: id.into(),
+            owns: owns.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn managed_packages_take_over_their_registry_entries() {
+        let registry = vec![
+            reg("arp:machine32:{YARN}", "Yarn", "1.22.22"),
+            reg("arp:user:{PY}", "Python 3.13.17", "3.13.17150.0"),
+        ];
+        // WinGet matched Python too; Chocolatey installed it, so it wins.
+        let merged = merge(registry, vec![wg("Python.Python.3.13", "Python 3.13.17", "3.13.17150.0", Some("3.13.18"))]);
+        let attached = attach(
+            merged,
+            vec![
+                choco("yarn", "1.22.22", Some("1.22.23"), &["arp:machine32:{YARN}"]),
+                choco("python313", "3.13.17", None, &["arp:user:{PY}", "arp:machine64:{HIDDEN}"]),
+                choco("portable", "2.0", None, &[]),
+            ],
+        );
+        assert_eq!(attached.len(), 3);
+        let yarn = attached.iter().find(|p| p.fingerprint == "arp:machine32:{YARN}").unwrap();
+        assert_eq!((yarn.source, yarn.source_id.as_str()), (SourceKind::Chocolatey, "yarn"));
+        assert_eq!(yarn.available_version.as_deref(), Some("1.22.23"));
+        assert_eq!(yarn.publisher, "Pub", "registry details are kept");
+        let python = attached.iter().find(|p| p.fingerprint == "arp:user:{PY}").unwrap();
+        assert_eq!(python.source_id, "python313");
+        assert_eq!(python.installed_version, "3.13.17");
+        assert_eq!(python.available_version, None, "WinGet's offer no longer applies");
+        assert!(attached.iter().any(|p| p.fingerprint == "choco:portable"));
     }
 
     #[test]

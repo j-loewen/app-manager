@@ -109,7 +109,7 @@ export component AppRow inherits Rectangle {
                 alignment: center;
                 Chip {
                     text: app.source;
-                    fg: app.source == "GitHub" || app.source == "WinGet" || app.source == "MS Store" ? Theme.text : Theme.text-tertiary;
+                    fg: app.source != "Local" ? Theme.text : Theme.text-tertiary;
                 }
             }
             if app.overridden: VerticalLayout {

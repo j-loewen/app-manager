@@ -62,4 +62,8 @@ pub struct Package {
     pub icon_path: Option<PathBuf>,
     pub uninstall_command: Option<String>,
     pub quiet_uninstall_command: Option<String>,
+    /// Fingerprints of registry entries this package installed (Chocolatey
+    /// records them). The merge folds those entries into this package.
+    #[serde(default)]
+    pub owns: Vec<String>,
 }

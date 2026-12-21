@@ -69,18 +69,18 @@ export component EditDialog inherits Scrim {
                     if !EditState.is-new: FormRow {
                         label: "Source";
                         ComboBox {
-                            model: ["Automatic (as detected)", "None — do not check for updates", "WinGet package", "GitHub releases"];
+                            model: ["Automatic (as detected)", "None — do not check for updates", "WinGet package", "GitHub releases", "Scoop app", "Chocolatey package"];
                             current-index <=> EditState.source-index;
                         }
                     }
                     if !EditState.is-new && EditState.source-index == 0: Hint {
                         text: "Uses what the scan found. If that match is wrong (another app with the same name), pick None or link the right source.";
                     }
-                    if EditState.source-index == 2 && !EditState.is-new: FormRow {
-                        label: "WinGet id";
+                    if (EditState.source-index == 2 || EditState.source-index == 4 || EditState.source-index == 5) && !EditState.is-new: FormRow {
+                        label: EditState.source-index == 2 ? "WinGet id" : EditState.source-index == 4 ? "Scoop app" : "Chocolatey id";
                         LineEdit {
-                            text <=> EditState.winget-id;
-                            placeholder-text: "Publisher.App";
+                            text <=> EditState.package-id;
+                            placeholder-text: EditState.source-index == 2 ? "Publisher.App" : EditState.source-index == 4 ? "e.g. 7zip" : "e.g. googlechrome";
                         }
                     }
                     if github: FormRow {

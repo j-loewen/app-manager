@@ -54,6 +54,8 @@ pub struct Settings {
     /// to 5000 requests per hour.
     pub github_token: String,
     pub winget_enabled: bool,
+    pub scoop_enabled: bool,
+    pub chocolatey_enabled: bool,
     /// Show Microsoft Store / MSIX packages (many are part of Windows).
     pub show_msix: bool,
     pub sidebar_collapsed: bool,
@@ -70,6 +72,8 @@ impl Default for Settings {
             auto_update: AutoUpdate::Notify,
             github_token: String::new(),
             winget_enabled: true,
+            scoop_enabled: true,
+            chocolatey_enabled: true,
             show_msix: false,
             sidebar_collapsed: false,
         }
