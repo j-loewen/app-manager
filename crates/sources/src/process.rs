@@ -119,6 +119,116 @@ pub fn ps_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
+/// Whether App Manager runs with administrator rights.
+pub fn is_elevated() -> bool {
+    static ELEVATED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ELEVATED.get_or_init(|| {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // The High Mandatory Level SID is in the token of elevated processes.
+            std::process::Command::new("whoami.exe")
+                .arg("/groups")
+                .creation_flags(0x0800_0000)
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).contains("S-1-16-12288"))
+                .unwrap_or(false)
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    })
+}
+
+/// Runs a program with administrator rights and captures its output.
+///
+/// Already elevated: runs it directly. Otherwise Windows shows one UAC
+/// prompt. An elevated process cannot write to our pipes, so a hidden
+/// PowerShell runs it with its output going to `log`, which is read while it
+/// runs. `on_line` gets each new output line.
+pub async fn run_elevated(
+    program: &str,
+    args: &[String],
+    log: &std::path::Path,
+    timeout: Duration,
+    mut on_line: impl FnMut(&str) + Send,
+) -> anyhow::Result<CmdOutput> {
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    if is_elevated() || !cfg!(windows) {
+        return run_streaming(program, &arg_refs, timeout, on_line).await;
+    }
+    let _ = std::fs::remove_file(log);
+    let inner = logged_script(program, args, log);
+    let outer = format!(
+        "$ErrorActionPreference='Stop'; $p = Start-Process -FilePath powershell.exe -Verb RunAs -WindowStyle Hidden \
+         -Wait -PassThru -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand','{}'; \
+         exit $p.ExitCode",
+        encode_command(&inner)
+    );
+    let ps_args = ["-NoProfile", "-NonInteractive", "-Command", &outer];
+    let prompt = run("powershell.exe", &ps_args, timeout);
+    tokio::pin!(prompt);
+    let mut tick = tokio::time::interval(Duration::from_millis(700));
+    let mut seen = 0;
+    let mut emit_new = |seen: &mut usize| {
+        let text = read_log(log);
+        let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        for line in lines.iter().skip(*seen) {
+            on_line(line);
+        }
+        *seen = (*seen).max(lines.len());
+    };
+    let out = loop {
+        tokio::select! {
+            out = &mut prompt => break out?,
+            _ = tick.tick() => emit_new(&mut seen),
+        }
+    };
+    emit_new(&mut seen);
+    if out.code == Some(1) && (out.stderr.contains("canceled") || out.stderr.contains("cancelled")) {
+        anyhow::bail!("the administrator prompt was cancelled");
+    }
+    let stdout = read_log(log);
+    let _ = std::fs::remove_file(log);
+    Ok(CmdOutput { code: out.code, stdout, stderr: String::new() })
+}
+
+/// The PowerShell script the elevated process runs: the program with its
+/// output written to `log`, exiting with the program's exit code.
+fn logged_script(program: &str, args: &[String], log: &std::path::Path) -> String {
+    let call = std::iter::once(ps_quote(program)).chain(args.iter().map(|a| ps_quote(a))).collect::<Vec<_>>().join(" ");
+    format!(
+        "& {call} 2>&1 | Out-File -LiteralPath {} -Encoding utf8 -Width 400; exit $LASTEXITCODE",
+        ps_quote(&log.display().to_string())
+    )
+}
+
+fn read_log(path: &std::path::Path) -> String {
+    let bytes = std::fs::read(path).unwrap_or_default();
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Base64 of the UTF-16LE script, as `powershell -EncodedCommand` expects.
+fn encode_command(script: &str) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n =
+            (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(TABLE[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
 /// Splits an argument string like a shell would (double quotes group words).
 pub fn split_args(s: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -163,6 +273,30 @@ mod tests {
     #[test]
     fn quote() {
         assert_eq!(ps_quote("C:\\it's"), "'C:\\it''s'");
+    }
+
+    #[test]
+    fn encoded_command() {
+        // [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes('exit 3'))
+        assert_eq!(encode_command("exit 3"), "ZQB4AGkAdAAgADMA");
+        assert_eq!(encode_command("a"), "YQA=");
+        assert_eq!(encode_command(""), "");
+    }
+
+    /// What the elevated PowerShell runs, run here without elevation.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn logged_script_keeps_output_and_exit_code() {
+        let log = std::env::temp_dir().join(format!("am-logged-{}.log", std::process::id()));
+        let _ = std::fs::remove_file(&log);
+        let args = ["/c", "echo it's here& echo second line& exit 3"].map(String::from);
+        let script = encode_command(&logged_script("cmd.exe", &args, &log));
+        let ps = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", &script];
+        let out = run("powershell.exe", &ps, Duration::from_secs(60)).await.unwrap();
+        assert_eq!(out.code, Some(3), "exit code is passed through: {out:?}");
+        let text = read_log(&log);
+        assert!(text.contains("it's here") && text.contains("second line"), "log: {text:?}");
+        std::fs::remove_file(&log).unwrap();
     }
 
     #[test]

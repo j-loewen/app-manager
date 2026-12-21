@@ -1,7 +1,8 @@
-//! Live check against this machine: registry + WinGet merge and a GitHub
-//! release lookup. `cargo run -p am-sources --example smoke [owner/repo]`
-use am_core::GithubBinding;
+//! Live check against this machine: registry + WinGet merge, Chocolatey and
+//! Scoop when installed, and a GitHub release lookup.
+//! `cargo run -p am-sources --example smoke [owner/repo]`
 use am_core::source::PackageSource;
+use am_core::{GithubBinding, SourceKind};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -19,6 +20,33 @@ async fn main() -> anyhow::Result<()> {
     println!("merged: {} apps, {} with WinGet updates", merged.len(), updates);
     for p in merged.iter().filter(|p| p.name.to_lowercase().contains("magpie")) {
         println!("  {p:?}");
+    }
+
+    let mut merged = merged;
+    let choco = am_sources::chocolatey::Chocolatey::default();
+    let scoop = am_sources::scoop::Scoop::detect();
+    for source in [&choco as &dyn PackageSource, &scoop] {
+        let kind = source.kind().label();
+        if !source.is_available().await {
+            println!("{kind}: not installed");
+            continue;
+        }
+        let t = std::time::Instant::now();
+        let packages = source.list_installed().await?;
+        println!("{kind}: {} packages ({:.1}s)", packages.len(), t.elapsed().as_secs_f32());
+        for p in &packages {
+            println!(
+                "  {:<28} {:<14} -> {:<12} owns {:?}",
+                p.source_id,
+                p.installed_version,
+                p.available_version.as_deref().unwrap_or("-"),
+                p.owns
+            );
+        }
+        merged = am_sources::merge::attach(merged, packages);
+    }
+    for p in merged.iter().filter(|p| matches!(p.source, SourceKind::Chocolatey | SourceKind::Scoop)) {
+        println!("  shown: {:<40} {:<10} {} {}", p.name, p.source.label(), p.source_id, p.fingerprint);
     }
     let gh = am_sources::github::GithubClient::new("")?;
     let b = GithubBinding { repo: repo.clone(), asset_pattern: String::new(), ..Default::default() };

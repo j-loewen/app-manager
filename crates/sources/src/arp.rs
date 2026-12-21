@@ -49,6 +49,7 @@ fn scan_hive(hive: &RegKey, flags: u32, scope: &str, out: &mut Vec<Package>) {
             icon_path: s("DisplayIcon").and_then(|v| clean_path(&v)),
             uninstall_command: s("UninstallString"),
             quiet_uninstall_command: s("QuietUninstallString"),
+            owns: Vec::new(),
         });
     }
 }

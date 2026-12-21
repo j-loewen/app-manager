@@ -162,6 +162,22 @@ export component SettingsPage inherits ScrollView {
                 }
             }
             FormRow {
+                label: "Scoop";
+                Switch {
+                    text: AppState.scoop-available ? "Enabled" : "Enabled (Scoop was not found)";
+                    checked <=> SettingsState.scoop-enabled;
+                    toggled => { SettingsState.changed(); }
+                }
+            }
+            FormRow {
+                label: "Chocolatey";
+                Switch {
+                    text: AppState.choco-available ? "Enabled (updates ask for administrator approval)" : "Enabled (Chocolatey was not found)";
+                    checked <=> SettingsState.choco-enabled;
+                    toggled => { SettingsState.changed(); }
+                }
+            }
+            FormRow {
                 label: "Microsoft Store / MSIX";
                 Switch {
                     text: "Show MSIX packages (many are part of Windows)";

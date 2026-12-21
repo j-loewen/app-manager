@@ -19,6 +19,14 @@ pub enum SourceBinding {
         id: String,
     },
     GitHub(GithubBinding),
+    /// A Scoop app by name.
+    Scoop {
+        id: String,
+    },
+    /// A Chocolatey package by id.
+    Chocolatey {
+        id: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -143,7 +151,7 @@ pub enum UpdateTarget {
         id: String,
     },
     GitHub(GithubBinding),
-    /// Package managers added later (Scoop, Chocolatey, …), updated by id.
+    /// Other package managers (Scoop, Chocolatey, …), updated by id.
     Other {
         kind: SourceKind,
         id: String,
@@ -172,11 +180,11 @@ impl UpdateTarget {
     }
 
     /// Whether the scanner's own `available_version` applies to this target.
-    fn uses_detected_availability(&self, pkg: &Package) -> bool {
+    pub fn uses_detected_availability(&self, pkg: &Package) -> bool {
         match self {
             UpdateTarget::WinGet { detected, .. } => *detected,
             UpdateTarget::MsStore { .. } => pkg.source == SourceKind::MsStore,
-            UpdateTarget::Other { kind, id } => *kind == pkg.source && *id == pkg.source_id,
+            UpdateTarget::Other { kind, id } => *kind == pkg.source && id.eq_ignore_ascii_case(&pkg.source_id),
             _ => false,
         }
     }
@@ -191,6 +199,8 @@ pub fn target_for(pkg: &Package, ov: &Override) -> UpdateTarget {
             id: id.clone(),
             detected: pkg.source == SourceKind::WinGet && pkg.source_id.eq_ignore_ascii_case(id),
         },
+        SourceBinding::Scoop { id } => UpdateTarget::Other { kind: SourceKind::Scoop, id: id.clone() },
+        SourceBinding::Chocolatey { id } => UpdateTarget::Other { kind: SourceKind::Chocolatey, id: id.clone() },
         SourceBinding::Auto => match pkg.source {
             SourceKind::Local | SourceKind::GitHub => UpdateTarget::None,
             SourceKind::WinGet => UpdateTarget::WinGet { id: pkg.source_id.clone(), detected: true },
@@ -300,6 +310,34 @@ mod tests {
             source_id: "newdee.Magpie".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn package_manager_targets() {
+        let choco = Package {
+            fingerprint: "arp:machine32:{YARN}".into(),
+            name: "Yarn".into(),
+            installed_version: "1.22.22".into(),
+            available_version: Some("1.22.23".into()),
+            source: SourceKind::Chocolatey,
+            source_id: "yarn".into(),
+            ..Default::default()
+        };
+        // Detected: Chocolatey's own outdated check applies.
+        let app = resolve(&choco, &Override::default(), None, None, false);
+        assert_eq!(app.target, UpdateTarget::Other { kind: SourceKind::Chocolatey, id: "yarn".into() });
+        assert!(app.target.uses_detected_availability(&choco));
+        assert!(app.has_update);
+
+        // Rebound to a Scoop app: only the looked-up version counts.
+        let ov = Override { binding: SourceBinding::Scoop { id: "yarn".into() }, ..Default::default() };
+        let app = resolve(&choco, &ov, None, Some("1.22.22".into()), false);
+        assert_eq!(app.target, UpdateTarget::Other { kind: SourceKind::Scoop, id: "yarn".into() });
+        assert!(!app.target.uses_detected_availability(&choco));
+        assert!(!app.has_update);
+
+        let ov = Override { binding: SourceBinding::Chocolatey { id: "YARN".into() }, ..Default::default() };
+        assert!(target_for(&choco, &ov).uses_detected_availability(&choco), "ids compare case-insensitively");
     }
 
     #[test]

@@ -100,8 +100,12 @@ export global AppState {
     in property <int> count-github;
     in property <int> count-ignored;
     in property <int> count-winget;
+    in property <int> count-scoop;
+    in property <int> count-choco;
     in property <int> count-local;
     in property <bool> winget-available: true;
+    in property <bool> scoop-available;
+    in property <bool> choco-available;
     // Status
     in property <bool> busy;
     in property <string> status;
@@ -133,7 +137,8 @@ export global EditState {
     in-out property <string> detected;
     in-out property <string> name;
     in-out property <int> source-index;
-    in-out property <string> winget-id;
+    /// WinGet id, Scoop app or Chocolatey package, by source-index.
+    in-out property <string> package-id;
     in-out property <string> repo;
     in-out property <string> asset-pattern;
     in-out property <int> method-index;
@@ -167,6 +172,8 @@ export global SettingsState {
     in-out property <int> interval-hours: 6;
     in-out property <string> github-token;
     in-out property <bool> winget-enabled: true;
+    in-out property <bool> scoop-enabled: true;
+    in-out property <bool> choco-enabled: true;
     in-out property <bool> show-msix;
     in property <string> data-folder;
     in property <string> version;

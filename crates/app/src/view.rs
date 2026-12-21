@@ -12,6 +12,8 @@ pub enum Page {
     GitHub,
     Ignored,
     WinGet,
+    Scoop,
+    Chocolatey,
     Local,
     Other,
 }
@@ -24,6 +26,8 @@ impl Page {
             "github" => Page::GitHub,
             "ignored" => Page::Ignored,
             "src-winget" => Page::WinGet,
+            "src-scoop" => Page::Scoop,
+            "src-choco" => Page::Chocolatey,
             "src-local" => Page::Local,
             _ => Page::Other,
         }
@@ -37,6 +41,8 @@ pub struct Counts {
     pub github: usize,
     pub ignored: usize,
     pub winget: usize,
+    pub scoop: usize,
+    pub choco: usize,
     pub local: usize,
 }
 
@@ -51,6 +57,8 @@ fn on_page(app: &ResolvedApp, page: Page) -> bool {
         Page::GitHub => app.target.kind() == SourceKind::GitHub,
         Page::Ignored => app.ignored || app.over.hidden,
         Page::WinGet => is_winget(app),
+        Page::Scoop => app.target.kind() == SourceKind::Scoop,
+        Page::Chocolatey => app.target.kind() == SourceKind::Chocolatey,
         Page::Local => app.target == UpdateTarget::None,
     }
 }
@@ -68,6 +76,8 @@ pub fn counts(apps: &[ResolvedApp]) -> Counts {
         c.updates += a.has_update as usize;
         c.github += (a.target.kind() == SourceKind::GitHub) as usize;
         c.winget += is_winget(a) as usize;
+        c.scoop += (a.target.kind() == SourceKind::Scoop) as usize;
+        c.choco += (a.target.kind() == SourceKind::Chocolatey) as usize;
         c.local += (a.target == UpdateTarget::None) as usize;
     }
     c
@@ -190,7 +200,10 @@ mod tests {
     #[test]
     fn counts_exclude_hidden() {
         let c = counts(&sample());
-        assert_eq!(c, Counts { installed: 4, updates: 1, github: 0, ignored: 2, winget: 3, local: 1 });
+        assert_eq!(
+            c,
+            Counts { installed: 4, updates: 1, github: 0, ignored: 2, winget: 3, local: 1, ..Default::default() }
+        );
     }
 
     #[test]
