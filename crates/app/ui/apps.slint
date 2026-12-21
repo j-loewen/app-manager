@@ -287,44 +287,6 @@ export component AppCard inherits Rectangle {
         }
         if app.busy: ProgressLine { value: app.progress; }
     }
-
-    if size == 2: VerticalLayout {
-        padding: 8px;
-        spacing: 6px;
-        alignment: center;
-        HorizontalLayout {
-            alignment: center;
-            Avatar {
-                letter: app.initial;
-                tint: app.tint;
-                icon: app.icon;
-                has-icon: app.has-icon;
-                size: 36px;
-            }
-        }
-        Text {
-            text: app.name;
-            horizontal-alignment: center;
-            overflow: elide;
-            font-size: 12px;
-            color: app.ignored || app.hidden ? Theme.text-tertiary : Theme.text;
-        }
-        if app.busy: ProgressLine { value: app.progress; }
-        if !app.busy: Text {
-            text: app.has-update ? "→ " + app.available : app.installed;
-            horizontal-alignment: center;
-            overflow: elide;
-            font-size: 11px;
-            color: app.has-update ? Theme.accent : Theme.text-tertiary;
-        }
-    }
-
-    // Small cards open the menu with a click anywhere.
-    if size == 2: TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.open-menu(app, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
-        double-clicked => { AppState.edit(app.id); }
-    }
 }
 
 export component AppGrid inherits ScrollView {
@@ -334,8 +296,8 @@ export component AppGrid inherits ScrollView {
 
     property <length> pad: 14px;
     property <length> gap: 10px;
-    property <length> min-w: size == 0 ? 230px : size == 1 ? 200px : 128px;
-    property <length> cell-h: size == 0 ? 196px : size == 1 ? 124px : 116px;
+    property <length> min-w: size == 0 ? 230px : 200px;
+    property <length> cell-h: size == 0 ? 196px : 124px;
     property <int> cols: max(1, floor((self.visible-width - 2 * pad + gap) / (min-w + gap)));
     property <length> cell-w: (self.visible-width - 2 * pad - (cols - 1) * gap) / cols;
 

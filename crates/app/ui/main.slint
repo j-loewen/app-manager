@@ -244,12 +244,6 @@ component Footer inherits Rectangle {
             clicked => { AppState.view-mode = 1; AppState.view-changed(); }
         }
         IconButton {
-            icon: Icons.grid-small;
-            tooltip: "Small tiles";
-            checked: AppState.view-mode == 2;
-            clicked => { AppState.view-mode = 2; AppState.view-changed(); }
-        }
-        IconButton {
             icon: Icons.list;
             tooltip: "List";
             checked: AppState.view-mode == 3;

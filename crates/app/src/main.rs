@@ -68,7 +68,6 @@ fn view_index(v: ViewMode) -> i32 {
     match v {
         ViewMode::LargeGrid => 0,
         ViewMode::MediumGrid => 1,
-        ViewMode::SmallGrid => 2,
         ViewMode::List => 3,
     }
 }
@@ -77,7 +76,6 @@ fn view_from_index(i: i32) -> ViewMode {
     match i {
         0 => ViewMode::LargeGrid,
         1 => ViewMode::MediumGrid,
-        2 => ViewMode::SmallGrid,
         _ => ViewMode::List,
     }
 }
@@ -1115,7 +1113,8 @@ mod tests {
 
     #[test]
     fn view_mode_indices_roundtrip() {
-        for i in 0..4 {
+        // 2 was the small tiles view, which is gone.
+        for i in [0, 1, 3] {
             assert_eq!(view_index(view_from_index(i)), i);
         }
     }
