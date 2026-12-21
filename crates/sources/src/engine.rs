@@ -210,6 +210,11 @@ impl Engine {
         self.resolve_all();
     }
 
+    /// The GitHub client (App Manager's own updates use it too).
+    pub fn github(&self) -> &GithubClient {
+        &self.github
+    }
+
     pub fn paths(&self) -> &AppPaths {
         &self.paths
     }

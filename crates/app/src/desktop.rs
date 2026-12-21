@@ -184,6 +184,19 @@ mod windows_impl {
         unsafe { wm::AllowSetForegroundWindow(pid) };
     }
 
+    /// Waits (up to `timeout`) until the process `pid` has exited.
+    pub fn wait_for_exit(pid: u32, timeout: std::time::Duration) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+        unsafe {
+            let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+            if !process.is_null() {
+                WaitForSingleObject(process, timeout.as_millis() as u32);
+                CloseHandle(process);
+            }
+        }
+    }
+
     /// Restores the window if minimized and brings it to the front.
     pub fn bring_to_front(window: &slint::Window) {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -230,6 +243,13 @@ mod other {
     pub fn toast(_data_dir: &Path, _title: &str, _body: &str, _on_click: impl Fn() + Send + 'static) {}
 
     pub fn allow_foreground(_pid: u32) {}
+
+    pub fn wait_for_exit(pid: u32, timeout: std::time::Duration) {
+        let start = std::time::Instant::now();
+        while Path::new(&format!("/proc/{pid}")).exists() && start.elapsed() < timeout {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
 
     pub fn bring_to_front(_window: &slint::Window) {}
 }

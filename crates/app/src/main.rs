@@ -5,6 +5,7 @@ mod desktop;
 mod edit;
 mod instance;
 mod notify;
+mod updater;
 mod view;
 
 use am_core::paths::AppPaths;
@@ -41,6 +42,10 @@ struct Ui {
     icons: HashMap<String, slint::Image>,
     /// Loaded images by file, so a new icon list reloads only new files.
     icon_files: HashMap<std::path::PathBuf, slint::Image>,
+    /// A newer App Manager, from the last check.
+    self_update: Option<am_sources::self_update::Available>,
+    /// The version last announced with a toast.
+    self_update_announced: Option<String>,
 }
 
 thread_local! {
@@ -350,6 +355,7 @@ fn read_settings(ui: &MainWindow, base: &Settings) -> Settings {
         show_msix: s.get_show_msix(),
         close_to_tray: s.get_close_to_tray(),
         notifications: s.get_notifications(),
+        self_update_check: s.get_self_update_check(),
         view_mode: view_from_index(state.get_view_mode()),
         sort: view::sort_from_index(state.get_sort_index()),
         ..base.clone()
@@ -439,6 +445,10 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let background = args.iter().any(|a| a == "--background");
     let quit = args.iter().any(|a| a == "--quit");
+    // --wait-for <pid>: started by a self-update, which exits first.
+    if let Some(pid) = args.iter().position(|a| a == "--wait-for").and_then(|i| args.get(i + 1)?.parse().ok()) {
+        desktop::wait_for_exit(pid, Duration::from_secs(30));
+    }
     let paths = AppPaths::detect()?;
     // Before logging, which would empty the running instance's log file.
     let lock = paths.data_dir.join("instance");
@@ -484,6 +494,8 @@ fn main() -> anyhow::Result<()> {
             tray: None,
             icons: HashMap::new(),
             icon_files: HashMap::new(),
+            self_update: None,
+            self_update_announced: None,
         })
     });
 
@@ -512,6 +524,7 @@ fn main() -> anyhow::Result<()> {
         s.set_desktop_supported(desktop::SUPPORTED);
         s.set_close_to_tray(settings.close_to_tray);
         s.set_notifications(settings.notifications);
+        s.set_self_update_check(settings.self_update_check);
         s.set_autostart(desktop::autostart_enabled());
         s.set_data_folder(paths.data_dir.display().to_string().into());
         s.set_version(env!("CARGO_PKG_VERSION").into());
@@ -534,6 +547,7 @@ fn main() -> anyhow::Result<()> {
     wire_settings(&ui, &engine, &rt);
     wire_running(&ui, &engine, &rt);
     wire_desktop(&ui, &engine, &rt, instance.as_mut());
+    updater::init(&ui, &engine, &rt, background);
     ui.global::<ConfirmState>().on_accepted(|| {
         if let Some(action) = with_ui(|u| u.confirm.take()) {
             action();

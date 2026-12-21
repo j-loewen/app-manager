@@ -21,7 +21,7 @@ fn remove_dir_if_exists(dir: &Path) -> std::io::Result<()> {
 }
 
 /// When the archive holds a single folder (`app-1.2/…`), use its contents.
-fn content_root(staging: &Path) -> anyhow::Result<PathBuf> {
+pub(crate) fn content_root(staging: &Path) -> anyhow::Result<PathBuf> {
     let entries: Vec<_> = fs::read_dir(staging)?.collect::<Result<_, _>>()?;
     if entries.len() == 1 && entries[0].file_type()?.is_dir() {
         return Ok(entries[0].path());
@@ -29,7 +29,7 @@ fn content_root(staging: &Path) -> anyhow::Result<PathBuf> {
     Ok(staging.to_path_buf())
 }
 
-fn walk(dir: &Path, base: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+pub(crate) fn walk(dir: &Path, base: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();

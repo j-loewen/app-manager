@@ -14,6 +14,7 @@ pub mod pip;
 pub mod process;
 pub mod running;
 pub mod scoop;
+pub mod self_update;
 pub mod winget;
 
 pub use engine::{Engine, Event, UpdateOptions};

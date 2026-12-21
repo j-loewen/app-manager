@@ -1,5 +1,5 @@
 import { Button, CheckBox, ComboBox, LineEdit, ListView, ScrollView, SpinBox, Switch, Palette } from "std-widgets.slint";
-import { AppState, HistoryItem, Icons, SettingsState, Theme } from "globals.slint";
+import { AppState, HistoryItem, Icons, SelfUpdateState, SettingsState, Theme } from "globals.slint";
 import { FormRow, Hint } from "controls.slint";
 
 export component HistoryPage inherits VerticalLayout {
@@ -110,6 +110,54 @@ export component SettingsPage inherits ScrollView {
             text: "Settings";
             font-size: 22px;
             font-weight: 600;
+        }
+
+        Section {
+            title: "App Manager";
+            FormRow {
+                label: "Version";
+                Text {
+                    text: SelfUpdateState.current + " · " + SelfUpdateState.channel;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            FormRow {
+                label: "New versions";
+                Switch {
+                    text: "Check for new versions of App Manager";
+                    checked <=> SettingsState.self-update-check;
+                    toggled => { SettingsState.changed(); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                if SelfUpdateState.available != "" && SelfUpdateState.can-install: Button {
+                    text: "Update to " + SelfUpdateState.available;
+                    icon: Icons.download;
+                    primary: true;
+                    enabled: !SelfUpdateState.busy;
+                    clicked => { SelfUpdateState.install(); }
+                }
+                if SelfUpdateState.available != "": Button {
+                    text: "What's new";
+                    icon: Icons.link;
+                    clicked => { SelfUpdateState.open-notes(); }
+                }
+                Button {
+                    text: "Check now";
+                    icon: Icons.refresh;
+                    enabled: !SelfUpdateState.busy;
+                    clicked => { SelfUpdateState.check(); }
+                }
+            }
+            if SelfUpdateState.status != "": Text {
+                text: SelfUpdateState.status;
+                wrap: word-wrap;
+                font-size: 12px;
+                color: SelfUpdateState.status-error ? Theme.danger : Theme.text-secondary;
+            }
         }
 
         Section {
@@ -277,12 +325,6 @@ export component SettingsPage inherits ScrollView {
             Hint {
                 text: "Data folder: " + SettingsState.data-folder;
             }
-        }
-
-        Text {
-            text: "App Manager " + SettingsState.version;
-            color: Theme.text-tertiary;
-            font-size: 12px;
         }
     }
 }
