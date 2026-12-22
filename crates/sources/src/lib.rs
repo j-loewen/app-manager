@@ -6,6 +6,7 @@ pub mod arp_register;
 pub mod asset_pick;
 pub mod cargo;
 pub mod chocolatey;
+pub mod credential;
 pub mod engine;
 pub mod errors;
 pub mod explore;

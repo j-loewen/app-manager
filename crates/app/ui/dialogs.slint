@@ -1,5 +1,5 @@
 import { Button, CheckBox, ComboBox, LineEdit, ScrollView, Spinner, TextEdit, Palette } from "std-widgets.slint";
-import { ConfirmState, EditState, Icons, InstallState, OpsState, RunningState, SettingsState, Theme } from "globals.slint";
+import { ConfirmState, EditState, FixesState, FixItem, Icons, InstallState, OpsState, RunningState, SettingsState, Theme } from "globals.slint";
 import { FormRow, Hint, IconButton, Panel } from "controls.slint";
 
 /// Dims the window and swallows clicks behind a dialog.
@@ -500,6 +500,127 @@ export component ConfirmDialog inherits Scrim {
                         ConfirmState.open = false;
                         ConfirmState.accepted();
                     }
+                }
+            }
+        }
+    }
+}
+
+component FixRow inherits Rectangle {
+    in property <FixItem> item;
+    callback toggled();
+    height: row.preferred-height;
+    row := HorizontalLayout {
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: start;
+            CheckBox {
+                checked: item.selected;
+                enabled: item.change != "Same";
+                toggled => { root.toggled(); }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: item.name;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                Rectangle {
+                    width: tag.preferred-width + 12px;
+                    height: 18px;
+                    border-radius: 9px;
+                    background: item.change == "New" ? Theme.accent.transparentize(0.85) : item.change == "Changed" ? #e0a00033 : Theme.stroke;
+                    tag := Text {
+                        text: item.change == "Same" ? "Already the same" : item.change;
+                        font-size: 11px;
+                        color: Theme.text-secondary;
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            if item.details != "": Text {
+                text: item.details;
+                color: Theme.text-tertiary;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            if item.warning != "": Text {
+                text: "⚠ " + item.warning;
+                color: Theme.danger;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.stroke;
+    }
+}
+
+/// What importing a fixes file would change; nothing is saved before Import.
+export component FixesDialog inherits Scrim {
+    Panel {
+        width: min(640px, parent.width - 48px);
+        height: min(620px, parent.height - 48px);
+        VerticalLayout {
+            padding: 20px;
+            spacing: 10px;
+            HorizontalLayout {
+                Text {
+                    text: "Import fixes";
+                    font-size: 20px;
+                    font-weight: 600;
+                    horizontal-stretch: 1;
+                }
+                IconButton {
+                    icon: Icons.close;
+                    tooltip: "Close";
+                    clicked => { FixesState.open = false; }
+                }
+            }
+            Text {
+                text: FixesState.file;
+                color: Theme.text-tertiary;
+                font-size: 12px;
+                overflow: elide;
+            }
+            Text {
+                text: FixesState.summary;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    padding-right: 12px;
+                    alignment: start;
+                    for item[i] in FixesState.items: FixRow {
+                        item: item;
+                        toggled => { FixesState.toggle(i); }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                Button {
+                    text: "Cancel";
+                    clicked => { FixesState.open = false; }
+                }
+                Button {
+                    text: FixesState.chosen == 1 ? "Import 1 app" : "Import " + FixesState.chosen + " apps";
+                    primary: true;
+                    enabled: FixesState.chosen > 0;
+                    clicked => { FixesState.confirm(); }
                 }
             }
         }

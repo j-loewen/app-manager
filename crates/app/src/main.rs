@@ -4,6 +4,7 @@
 mod desktop;
 mod edit;
 mod explore_ui;
+mod fixes_ui;
 mod install_dialog;
 mod instance;
 mod lists_ui;
@@ -617,6 +618,8 @@ fn main() -> anyhow::Result<()> {
         });
     });
     let engine = Engine::new(paths.clone(), settings, sink)?;
+    // The engine read the token from Credential Manager.
+    ui.global::<SettingsState>().set_github_token(engine.settings().github_token.as_str().into());
 
     wire_app_state(&ui, &engine, &rt);
     wire_edit(&ui, &engine, &rt);
@@ -627,6 +630,7 @@ fn main() -> anyhow::Result<()> {
     explore_ui::wire(&ui, &engine, &rt);
     explore_ui::set_github(&ui, &engine.settings());
     lists_ui::wire(&ui, &engine, &rt);
+    fixes_ui::wire(&ui, &engine, &rt);
     wire_desktop(&ui, &engine, &rt, instance.as_mut());
     updater::init(&ui, &engine, &rt, background);
     ui.global::<ConfirmState>().on_accepted(|| {
@@ -1123,23 +1127,6 @@ fn wire_settings(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Han
             Ok(()) => show_notice(&ui, &format!("Saved to {}", path.display()), false),
             Err(e) => show_notice(&ui, &format!("Export failed: {e:#}"), true),
         }
-    });
-
-    let (eng, h, weak) = (engine.clone(), rt.clone(), ui.as_weak());
-    ss.on_import_data(move || {
-        let Some(path) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() else { return };
-        let (eng, weak) = (eng.clone(), weak.clone());
-        h.spawn(async move {
-            let result = eng.import(&path).await;
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = weak.upgrade() {
-                    match result {
-                        Ok(n) => show_notice(&ui, &format!("Imported {n} entries."), false),
-                        Err(e) => show_notice(&ui, &format!("Import failed: {e:#}"), true),
-                    }
-                }
-            });
-        });
     });
 
     let eng = engine.clone();

@@ -1,13 +1,13 @@
 import { Button, LineEdit, CheckBox, ScrollView, Spinner, Palette } from "std-widgets.slint";
-import { AppItem, AppState, ConfirmState, EditState, ExploreItem, ExploreState, HistoryItem, InstallState, ListEntry, ListNav, ListsState, Icons, OpItem, OpsState, RunningState, SelfUpdateState, SettingsState, Theme } from "globals.slint";
+import { AppItem, AppState, ConfirmState, EditState, ExploreItem, ExploreState, FixesState, FixItem, HistoryItem, InstallState, ListEntry, ListNav, ListsState, Icons, OpItem, OpsState, RunningState, SelfUpdateState, SettingsState, Theme } from "globals.slint";
 import { IconButton, MenuRow, NavButton, Panel } from "controls.slint";
 import { AppGrid, AppList, EmptyState, ProgressLine } from "apps.slint";
-import { ConfirmDialog, EditDialog, InstallDialog, LogDialog, RunningDialog } from "dialogs.slint";
+import { ConfirmDialog, EditDialog, FixesDialog, InstallDialog, LogDialog, RunningDialog } from "dialogs.slint";
 import { HistoryPage, SettingsPage } from "pages.slint";
 import { ExplorePage } from "explore.slint";
 import { ImportPreviewDialog, ListEditDialog, ListPage, ListPickDialog } from "lists.slint";
 
-export { AppState, EditState, ExploreItem, ExploreState, InstallState, ListEntry, ListNav, ListsState, SettingsState, ConfirmState, RunningState, SelfUpdateState, OpsState, AppItem, HistoryItem, OpItem }
+export { AppState, EditState, ExploreItem, ExploreState, FixesState, FixItem, InstallState, ListEntry, ListNav, ListsState, SettingsState, ConfirmState, RunningState, SelfUpdateState, OpsState, AppItem, HistoryItem, OpItem }
 
 component Header inherits HorizontalLayout {
     padding-left: 16px;
@@ -663,6 +663,7 @@ export component MainWindow inherits Window {
     if ListsState.preview-open: ImportPreviewDialog { }
     if ListsState.pick-open: ListPickDialog { }
     if EditState.open: EditDialog { }
+    if FixesState.open: FixesDialog { }
     if ConfirmState.open: ConfirmDialog { }
     if RunningState.open: RunningDialog { }
     if OpsState.log-open: LogDialog { }

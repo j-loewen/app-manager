@@ -412,6 +412,27 @@ export global OpsState {
     callback clear-finished();
 }
 
+/// One app of a fixes file being imported.
+export struct FixItem {
+    name: string,
+    /// "New", "Changed" or "Same".
+    change: string,
+    details: string,
+    warning: string,
+    selected: bool,
+}
+
+/// Settings → Import: what the file would change, before anything is saved.
+export global FixesState {
+    in-out property <bool> open;
+    in-out property <string> file;
+    in-out property <string> summary;
+    in-out property <[FixItem]> items;
+    in-out property <int> chosen;
+    callback toggle(int);
+    callback confirm();
+}
+
 export global ConfirmState {
     in-out property <bool> open;
     in-out property <string> title;
