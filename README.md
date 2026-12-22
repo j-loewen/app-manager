@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/j-loewen/app-manager/actions/workflows/ci.yml/badge.svg)](https://github.com/j-loewen/app-manager/actions/workflows/ci.yml)
 
-Keeps installed apps up to date from WinGet, Scoop, Chocolatey, cargo, npm, pip and GitHub releases, in Rust with a Slint (Fluent) UI. Windows first; Linux follows.
+Keeps installed apps up to date from WinGet, Scoop, Chocolatey, cargo, npm, pip and GitHub releases, in Rust with a Slint (Fluent) UI. Windows first; Linux is on hold until Windows is complete.
 
 What is different from other WinGet front ends: when an app is matched to the wrong package (for example a self-built `Magpie` matched to `newdee.Magpie`), **Edit entry** lets you unlink it, link it to a GitHub repo or another WinGet id, Scoop app or Chocolatey package, rename it, and choose how its version is read. The correction is stored by the app's registry identity, so it survives rescans and updates.
 
@@ -13,7 +13,10 @@ cargo run -p app-manager            # debug
 cargo build --release               # target/release/app-manager.exe
 cargo test --workspace
 cargo run -p am-sources --example smoke [owner/repo]   # live check of every source + GitHub on this PC
+cargo test -p am-sources -- --ignored                  # live WinGet search and install checks
 ```
+
+Debug builds read `APP_MANAGER_HOME`: with it set, settings, database, cache and the single-instance lock live in that folder, so a test run never touches your real profile or the running App Manager.
 
 ## Layout
 
@@ -52,6 +55,16 @@ Developer package managers, each with a switch in Settings. The sidebar shows a 
 ## Running apps
 
 Before an update, App Manager looks for the app's running processes: executables in its install, icon, uninstaller or ZIP folder, its MSIX package folder, or (when no folder is known) an executable named like the app. If any run, it asks to **Close and update** (close politely, end the app after 6 s, open it again afterwards), **Update anyway**, or skip the running apps. Scheduled auto-updates never close apps; running apps wait for the next check. After every update the version is checked again, and an update that only finishes after a restart is shown as such.
+
+## Operations
+
+Every install, update and uninstall goes into the operations queue. The footer shows what is running, waiting or failed (for example "1 running · 1 failed"); clicking it lists each operation with its progress:
+
+- **Cancel** removes a waiting operation. A running GitHub download can be cancelled too, and its partial file is deleted. Installers are not stopped once they run.
+- **Retry** runs a failed or cancelled operation again; an update asks about running apps again first.
+- **Show log** shows the operation's output.
+
+Installers run one at a time, because Windows installers block each other. GitHub downloads run side by side (three at a time) before that. Failures from WinGet and Windows Installer say what happened in a sentence ("The app is running. Close it, then try again.") with the exit code.
 
 ## App icons (Windows)
 

@@ -11,6 +11,7 @@ use crate::github::{self, GithubClient};
 use crate::install;
 use crate::merge::{attach, merge};
 use crate::npm::Npm;
+use crate::ops::{self, OpKind, Operation, Ops, Retry};
 use crate::pip::Pip;
 use crate::running::{self, RunningApp};
 use crate::scoop::Scoop;
@@ -19,7 +20,7 @@ use am_core::db::{CustomEntry, Db, Export, HistoryEntry};
 use am_core::identity::{self, target_for};
 use am_core::paths::AppPaths;
 use am_core::settings::{AutoUpdate, Settings};
-use am_core::source::{PackageSource, Progress, ProgressFn};
+use am_core::source::{InstallOptions, PackageSource, Progress, ProgressFn, SearchHit};
 use am_core::{
     GithubBinding, Override, Package, ResolvedApp, SourceKind, UpdatePolicy, UpdateTarget, VersionDetection,
 };
@@ -50,6 +51,8 @@ pub enum Event {
     Sources(Vec<SourceStatus>),
     /// App icons as image files, by fingerprint (all of them each time).
     Icons(HashMap<String, std::path::PathBuf>),
+    /// The operations queue changed (the whole list each time).
+    Operations(Vec<Operation>),
 }
 
 #[derive(Clone, Debug)]
@@ -86,6 +89,12 @@ pub struct UpdateOptions {
     pub close: Vec<String>,
     /// Start the closed apps again afterwards.
     pub reopen: bool,
+}
+
+/// A downloaded (and verified) release asset, ready to install.
+struct Fetched {
+    file: std::path::PathBuf,
+    version: String,
 }
 
 /// How long a closing app gets before it is ended.
@@ -130,6 +139,9 @@ pub struct Engine {
     op: tokio::sync::Mutex<()>,
     /// One icon job at a time; a later one finds the earlier one's work cached.
     icon_job: Arc<Mutex<()>>,
+    ops: Ops,
+    /// When the operations list was last sent, to limit progress updates.
+    ops_sent: Mutex<std::time::Instant>,
     sink: EventSink,
 }
 
@@ -177,12 +189,64 @@ impl Engine {
             state: Mutex::new(State::default()),
             op: tokio::sync::Mutex::new(()),
             icon_job: Arc::new(Mutex::new(())),
+            ops: Ops::default(),
+            ops_sent: Mutex::new(std::time::Instant::now()),
             sink,
         }))
     }
 
     fn emit(&self, event: Event) {
         (self.sink)(event);
+    }
+
+    /// Sends the operations list; progress-only changes at most every
+    /// 150 ms, state changes (`force`) always.
+    fn emit_ops(&self, force: bool) {
+        {
+            let mut sent = self.ops_sent.lock().expect("ops_sent lock");
+            if !force && sent.elapsed() < std::time::Duration::from_millis(150) {
+                return;
+            }
+            *sent = std::time::Instant::now();
+        }
+        self.emit(Event::Operations(self.ops.snapshot()));
+    }
+
+    /// Queues an operation for an installed app (or returns its active one).
+    fn queue_op(&self, fingerprint: &str, kind: OpKind) -> u64 {
+        let name = self.app(fingerprint).map(|a| a.name).unwrap_or_else(|| fingerprint.to_string());
+        let retry = match kind {
+            OpKind::Uninstall => Retry::Uninstall { fingerprint: fingerprint.to_string() },
+            _ => Retry::Update { fingerprint: fingerprint.to_string() },
+        };
+        self.ops.queue(fingerprint, &name, kind, retry)
+    }
+
+    /// Cancels a queued operation or a running download.
+    pub fn cancel_operation(&self, id: u64) {
+        if !self.ops.cancel(id) {
+            return;
+        }
+        self.emit_ops(true);
+        // A waiting operation ends here (a running download ends when its
+        // work stops), so the app's card stops showing it as queued.
+        if let Some(op) = self.ops.snapshot().into_iter().find(|o| o.id == id && o.state == ops::OpState::Cancelled) {
+            self.emit(Event::Done { fingerprint: Some(op.key) });
+        }
+    }
+
+    /// Takes a failed or cancelled operation out of the list and returns
+    /// what to run again; the caller starts it (updates go through the UI,
+    /// which asks about running apps first).
+    pub fn take_retry(&self, id: u64) -> Option<Retry> {
+        let retry = self.ops.take_retry(id)?;
+        self.emit_ops(true);
+        Some(retry)
+    }
+
+    pub fn clear_finished_operations(&self) {
+        self.ops.clear_finished();
+        self.emit_ops(true);
     }
 
     fn notice(&self, error: bool, message: impl Into<String>) {
@@ -386,6 +450,13 @@ impl Engine {
         let me = Arc::downgrade(self);
         Arc::new(move |p: Progress| {
             if let Some(me) = me.upgrade() {
+                if let Some(fp) = &fingerprint {
+                    match me.ops.progress(fp, &p.message, p.fraction) {
+                        ops::Change::Step => me.emit_ops(true),
+                        ops::Change::Progress => me.emit_ops(false),
+                        ops::Change::None => {}
+                    }
+                }
                 me.emit(Event::Progress { fingerprint: fingerprint.clone(), message: p.message, fraction: p.fraction });
             }
         })
@@ -605,7 +676,8 @@ impl Engine {
         let auto = if auto.is_empty() {
             UpdateReport::default()
         } else {
-            self.update_locked(&auto, "auto-update", &UpdateOptions::default()).await
+            let op_ids = self.queue_updates(&auto);
+            self.update_locked(&auto, &op_ids, "auto-update", &UpdateOptions::default()).await
         };
         let available = self
             .state()
@@ -667,11 +739,14 @@ impl Engine {
 
     /// Updates the given apps, closing the ones listed in `options` first.
     pub async fn update_with(self: &Arc<Self>, fingerprints: Vec<String>, options: UpdateOptions) {
+        // Apps already queued or updating are not updated twice.
+        let fingerprints: Vec<String> = fingerprints.into_iter().filter(|fp| self.ops.active(fp).is_none()).collect();
         if fingerprints.is_empty() {
             return;
         }
+        let op_ids = self.queue_updates(&fingerprints);
         let _guard = self.op.lock().await;
-        self.update_locked(&fingerprints, "update", &options).await;
+        self.update_locked(&fingerprints, &op_ids, "update", &options).await;
     }
 
     /// Updates every app that has an update and is not ignored.
@@ -684,9 +759,17 @@ impl Engine {
         self.update(fps).await;
     }
 
+    /// Queues an update operation per app, by fingerprint.
+    fn queue_updates(&self, fingerprints: &[String]) -> HashMap<String, u64> {
+        let ids = fingerprints.iter().map(|fp| (fp.clone(), self.queue_op(fp, OpKind::Update))).collect();
+        self.emit_ops(true);
+        ids
+    }
+
     async fn update_locked(
         self: &Arc<Self>,
         fingerprints: &[String],
+        op_ids: &HashMap<String, u64>,
         action: &str,
         options: &UpdateOptions,
     ) -> UpdateReport {
@@ -694,7 +777,21 @@ impl Engine {
         let mut done: Vec<(ResolvedApp, String)> = Vec::new();
         let mut failed: Vec<(String, String)> = Vec::new();
         let mut to_reopen: Vec<std::path::PathBuf> = Vec::new();
-        let apps: Vec<ResolvedApp> = fingerprints.iter().filter_map(|fp| self.app(fp)).collect();
+        // Apps the user cancelled while they waited are skipped.
+        let mut apps: Vec<ResolvedApp> = Vec::new();
+        for fp in fingerprints {
+            let Some(&id) = op_ids.get(fp) else { continue };
+            if !self.ops.is_queued(id) {
+                self.emit(Event::Done { fingerprint: Some(fp.clone()) });
+                continue;
+            }
+            match self.app(fp) {
+                Some(app) => apps.push(app),
+                None => self.ops.finish(id, Err(&anyhow::anyhow!("the app is no longer in the list"))),
+            }
+        }
+        self.emit_ops(true);
+        let op_of = |app: &ResolvedApp| op_ids.get(&app.package.fingerprint).copied().unwrap_or_default();
         for app in &apps {
             self.progress_fn(Some(app.package.fingerprint.clone()))(Progress {
                 message: "Waiting…".into(),
@@ -720,10 +817,15 @@ impl Engine {
         for (kind, apps) in batches {
             let mut ready = Vec::new();
             for app in apps {
+                if !self.ops.start(op_of(&app)) {
+                    self.emit(Event::Done { fingerprint: Some(app.package.fingerprint.clone()) });
+                    continue;
+                }
+                self.emit_ops(true);
                 match self.close_for_update(&app, options, &mut to_reopen).await {
                     Ok(()) => ready.push(app),
                     Err(message) => {
-                        self.record_failure(&app, action, &message, &mut failed);
+                        self.record_failure(&app, op_of(&app), action, &message, &mut failed);
                         self.emit(Event::Done { fingerprint: Some(app.package.fingerprint.clone()) });
                     }
                 }
@@ -751,26 +853,99 @@ impl Engine {
                 match ids.iter().position(|i| i.eq_ignore_ascii_case(&id)).and_then(|i| results.get(i)) {
                     Some(Ok(())) => {
                         let version = app.available_version.clone().unwrap_or_default();
+                        self.ops.finish(op_of(&app), Ok(String::new()));
                         done.push((app.clone(), version));
                     }
-                    Some(Err(e)) => self.record_failure(&app, action, &format!("{e:#}"), &mut failed),
-                    None => self.record_failure(&app, action, "no result from the package manager", &mut failed),
+                    Some(Err(e)) => self.record_failure(&app, op_of(&app), action, &format!("{e:#}"), &mut failed),
+                    None => self.record_failure(
+                        &app,
+                        op_of(&app),
+                        action,
+                        "no result from the package manager",
+                        &mut failed,
+                    ),
                 }
                 self.emit(Event::Done { fingerprint: Some(app.package.fingerprint.clone()) });
             }
+            self.emit_ops(true);
         }
+
+        let mut started = Vec::new();
         for app in single {
+            if self.ops.start(op_of(&app)) {
+                started.push(app);
+            } else {
+                self.emit(Event::Done { fingerprint: Some(app.package.fingerprint.clone()) });
+            }
+        }
+        self.emit_ops(true);
+        // GitHub downloads run side by side (three at a time) and can be
+        // cancelled; the installers then run one after another.
+        let mut fetched: HashMap<String, anyhow::Result<Fetched>> = HashMap::new();
+        {
+            let downloads: Vec<_> = started
+                .iter()
+                .filter_map(|app| match &app.target {
+                    UpdateTarget::GitHub(binding) => Some((app, binding)),
+                    _ => None,
+                })
+                .map(|(app, binding)| {
+                    let id = op_of(app);
+                    let fp = app.package.fingerprint.clone();
+                    async move {
+                        self.ops.set_cancellable(id, true);
+                        self.emit_ops(true);
+                        let work = self.fetch_github(binding, self.progress_fn(Some(fp.clone())));
+                        let result = ops::cancellable(self.ops.cancel_signal(id), work).await;
+                        self.ops.set_cancellable(id, false);
+                        self.emit_ops(true);
+                        (fp, result)
+                    }
+                })
+                .collect();
+            let mut downloads = downloads.into_iter();
+            loop {
+                let batch: Vec<_> = downloads.by_ref().take(3).collect();
+                if batch.is_empty() {
+                    break;
+                }
+                fetched.extend(join_all(batch).await);
+            }
+        }
+        for app in started {
             let fp = app.package.fingerprint.clone();
-            if let Err(message) = self.close_for_update(&app, options, &mut to_reopen).await {
-                self.record_failure(&app, action, &message, &mut failed);
+            let id = op_of(&app);
+            let download = fetched.remove(&fp);
+            if let Some(Err(e)) = &download
+                && ops::is_cancelled(e)
+            {
+                self.ops.finish(id, Err(e));
+                self.emit_ops(true);
                 self.emit(Event::Done { fingerprint: Some(fp) });
                 continue;
             }
-            match self.update_one(&app, self.progress_fn(Some(fp.clone()))).await {
-                Ok(version) => done.push((app, version)),
-                Err(e) => self.record_failure(&app, action, &format!("{e:#}"), &mut failed),
+            if let Err(message) = self.close_for_update(&app, options, &mut to_reopen).await {
+                self.record_failure(&app, id, action, &message, &mut failed);
+                self.emit(Event::Done { fingerprint: Some(fp) });
+                continue;
+            }
+            let progress = self.progress_fn(Some(fp.clone()));
+            let result = match (download, &app.target) {
+                (Some(download), UpdateTarget::GitHub(binding)) => match download {
+                    Ok(download) => self.apply_github(&app, binding, download, progress).await,
+                    Err(e) => Err(e),
+                },
+                _ => self.update_one(&app, progress).await,
+            };
+            match result {
+                Ok(version) => {
+                    self.ops.finish(id, Ok(String::new()));
+                    done.push((app, version));
+                }
+                Err(e) => self.record_failure(&app, id, action, &format!("{e:#}"), &mut failed),
             }
             self.emit(Event::Done { fingerprint: Some(fp) });
+            self.emit_ops(true);
         }
 
         // Rescan and check that the new versions are really there: installers
@@ -786,6 +961,7 @@ impl Engine {
                     app.name
                 );
                 self.add_history(app, action, version, true, &message);
+                self.ops.annotate(op_of(app), &message);
                 self.state().pending.insert(app.package.fingerprint.clone(), version.clone());
                 pending.push(app.name.clone());
             } else {
@@ -798,6 +974,7 @@ impl Engine {
             self.resolve_all();
         }
         self.emit_history();
+        self.emit_ops(true);
 
         let reopen_errors = running::reopen(&to_reopen).await;
         if !reopen_errors.is_empty() {
@@ -849,7 +1026,15 @@ impl Engine {
         Ok(())
     }
 
-    fn record_failure(&self, app: &ResolvedApp, action: &str, message: &str, failed: &mut Vec<(String, String)>) {
+    fn record_failure(
+        &self,
+        app: &ResolvedApp,
+        op: u64,
+        action: &str,
+        message: &str,
+        failed: &mut Vec<(String, String)>,
+    ) {
+        self.ops.finish(op, Err(&anyhow::anyhow!("{message}")));
         self.add_history(app, action, &app.available_version.clone().unwrap_or_default(), false, message);
         failed.push((app.name.clone(), message.to_string()));
     }
@@ -896,6 +1081,13 @@ impl Engine {
         binding: &GithubBinding,
         progress: ProgressFn,
     ) -> anyhow::Result<String> {
+        let download = self.fetch_github(binding, progress.clone()).await?;
+        self.apply_github(app, binding, download, progress).await
+    }
+
+    /// Finds the latest release asset, downloads and verifies it. Nothing on
+    /// the PC changes yet, so this part can be cancelled.
+    async fn fetch_github(&self, binding: &GithubBinding, progress: ProgressFn) -> anyhow::Result<Fetched> {
         progress(Progress { message: format!("Looking up the latest release of {}…", binding.repo), fraction: None });
         let release = self.github.latest(binding).await?.context("the repo has no matching release")?;
         let asset = github::pick_asset(&release, binding)?
@@ -922,11 +1114,21 @@ impl Engine {
                 None => tracing::info!("{} lists no hash for {}", sums.name, asset.name),
             }
         }
+        Ok(Fetched { file, version: release.version() })
+    }
 
+    /// Runs the installer of a downloaded release and records its version.
+    async fn apply_github(
+        &self,
+        app: &ResolvedApp,
+        binding: &GithubBinding,
+        download: Fetched,
+        progress: ProgressFn,
+    ) -> anyhow::Result<String> {
+        let Fetched { file, version } = download;
         install::install(&file, &binding.method, &progress).await?;
         let _ = tokio::fs::remove_file(&file).await;
 
-        let version = release.version();
         let fp = app.package.fingerprint.clone();
         let mut ov = self.state().overrides.get(&fp).cloned().unwrap_or_default();
         ov.last_installed_version = Some(version.clone());
@@ -937,8 +1139,20 @@ impl Engine {
 
     /// Uninstalls an app with WinGet or its own uninstaller.
     pub async fn uninstall(self: &Arc<Self>, fingerprint: String) {
+        if self.ops.active(&fingerprint).is_some() {
+            return;
+        }
+        let op = self.queue_op(&fingerprint, OpKind::Uninstall);
+        self.emit_ops(true);
         let _guard = self.op.lock().await;
-        let Some(app) = self.app(&fingerprint) else { return };
+        let app = self.app(&fingerprint);
+        if !self.ops.start(op) || app.is_none() {
+            self.ops.finish(op, Err(&anyhow::Error::new(ops::Cancelled)));
+            self.emit_ops(true);
+            return;
+        }
+        self.emit_ops(true);
+        let Some(app) = app else { return };
         let progress = self.progress_fn(Some(fingerprint.clone()));
         let result = async {
             if fingerprint.starts_with("github:") {
@@ -971,6 +1185,8 @@ impl Engine {
             Ok(()) => (true, String::new()),
             Err(e) => (false, format!("{e:#}")),
         };
+        self.ops.finish(op, result.as_ref().map(|_| String::new()));
+        self.emit_ops(true);
         self.add_history(&app, "uninstall", "", success, &message);
         self.emit(Event::Done { fingerprint: Some(fingerprint) });
         self.emit_history();
@@ -980,6 +1196,63 @@ impl Engine {
             self.notice(true, format!("Uninstalling {} failed: {message}", app.name));
         }
         self.refresh_locked().await;
+    }
+
+    /// Installs a package that is not installed yet, through its package
+    /// manager, then rescans so it shows up in the list.
+    pub async fn install_package(
+        self: &Arc<Self>,
+        kind: SourceKind,
+        id: String,
+        name: String,
+        options: InstallOptions,
+    ) {
+        let key = format!("install:{}:{}", kind.label().to_lowercase(), id.to_lowercase());
+        if self.ops.active(&key).is_some() {
+            return;
+        }
+        let retry = Retry::Install { kind, id: id.clone(), name: name.clone(), options: options.clone() };
+        let op = self.ops.queue(&key, &name, OpKind::Install, retry);
+        self.emit_ops(true);
+        let _guard = self.op.lock().await;
+        if !self.ops.start(op) {
+            self.emit_ops(true);
+            return;
+        }
+        self.emit_ops(true);
+        let progress = self.progress_fn(Some(key.clone()));
+        let result = match self.manager(kind) {
+            Some(manager) => manager.install(&id, &options, progress).await,
+            None => Err(anyhow::anyhow!("installing from {} is not supported", kind.label())),
+        };
+        self.ops.finish(op, result.as_ref().map(|_| String::new()));
+        self.emit_ops(true);
+        let entry = HistoryEntry {
+            id: 0,
+            time: now(),
+            fingerprint: format!("{}:{id}", kind.label().to_lowercase()),
+            app: name.clone(),
+            action: "install".into(),
+            from_version: String::new(),
+            to_version: String::new(),
+            success: result.is_ok(),
+            message: result.as_ref().err().map(|e| format!("{e:#}")).unwrap_or_default(),
+        };
+        if let Err(e) = self.db().add_history(&entry) {
+            tracing::warn!("could not write history: {e:#}");
+        }
+        self.emit(Event::Done { fingerprint: Some(key) });
+        self.emit_history();
+        match &result {
+            Ok(()) => self.notice(false, format!("{name} was installed.")),
+            Err(e) => self.notice(true, format!("Installing {name} failed: {e:#}")),
+        }
+        self.refresh_locked().await;
+    }
+
+    /// Searches WinGet for packages to install.
+    pub async fn search_winget(&self, query: &str) -> anyhow::Result<Vec<SearchHit>> {
+        self.winget.search(query).await
     }
 
     /// Stores what the user corrected about an app and re-checks it.

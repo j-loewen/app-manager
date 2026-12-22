@@ -30,6 +30,9 @@ pub async fn download(
     let mut resp =
         http.get(url).send().await?.error_for_status().with_context(|| format!("download of {file_name} failed"))?;
     let total = resp.content_length();
+    // Declared before the file, so the file is closed first when a failed
+    // or cancelled download drops both.
+    let mut guard = PartFile(Some(part.clone()));
     let mut file = tokio::fs::File::create(&part).await?;
     let mut done: u64 = 0;
     let mut last_report = 0u64;
@@ -52,7 +55,19 @@ pub async fn download(
         anyhow::ensure!(done == t, "download of {file_name} was incomplete ({done} of {t} bytes)");
     }
     tokio::fs::rename(&part, &dest).await?;
+    guard.0 = None;
     Ok(dest)
+}
+
+/// Deletes an unfinished download unless it was completed.
+struct PartFile(Option<PathBuf>);
+
+impl Drop for PartFile {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -166,7 +181,7 @@ async fn run_installer(program: &Path, args: &[String], elevate: bool) -> anyhow
                     .await
                     .context("the installer did not finish in time")??;
                 let code = status.code().unwrap_or(-1);
-                anyhow::ensure!(is_success(code), "the installer failed with exit code {code}");
+                anyhow::ensure!(is_success(code), "{}", installer_failure(code));
                 return Ok(());
             }
             // ERROR_ELEVATION_REQUIRED: the installer asks for admin rights.
@@ -196,8 +211,15 @@ async fn run_elevated(program: &Path, args: &[String]) -> anyhow::Result<()> {
         Some(1) if out.stderr.contains("canceled") || out.stderr.contains("cancelled") => {
             anyhow::bail!("the administrator prompt was cancelled")
         }
-        code => anyhow::bail!("the installer failed (exit code {code:?}) {}", out.tail(2)),
+        Some(code) => anyhow::bail!("{}", installer_failure(code)),
+        None => anyhow::bail!("the installer ended without an exit code: {}", out.tail(2)),
     }
+}
+
+/// What a failed installer's exit code means, in a sentence.
+fn installer_failure(code: i32) -> String {
+    crate::errors::describe(code, crate::errors::installer(code))
+        .unwrap_or_else(|| format!("The installer failed (exit code {}).", crate::errors::code_text(code)))
 }
 
 /// The version resource of an executable (Windows), e.g. `0.6.0.0`.
@@ -233,6 +255,22 @@ pub async fn command_version(command: &str, regex: &str) -> anyhow::Result<Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unfinished_downloads_are_deleted() {
+        let dir = std::env::temp_dir().join(format!("am-part-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (dropped, kept) = (dir.join("a.part"), dir.join("b.part"));
+        std::fs::write(&dropped, b"x").unwrap();
+        std::fs::write(&kept, b"x").unwrap();
+        drop(PartFile(Some(dropped.clone())));
+        let mut done = PartFile(Some(kept.clone()));
+        done.0 = None;
+        drop(done);
+        assert!(!dropped.exists(), "a cancelled download leaves nothing behind");
+        assert!(kept.exists(), "a finished download is kept");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     const H1: &str = "1111111111111111111111111111111111111111111111111111111111111111";
     const H2: &str = "ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789";

@@ -73,6 +73,8 @@ export global Icons {
     out property <image> skip: @image-url("icons/skip.svg");
     out property <image> trash: @image-url("icons/trash.svg");
     out property <image> bolt: @image-url("icons/bolt.svg");
+    out property <image> log: @image-url("icons/log.svg");
+    out property <image> clock: @image-url("icons/clock.svg");
 }
 
 /// Colours derived from the Fluent palette so light and dark both work.
@@ -221,6 +223,37 @@ export global SelfUpdateState {
     callback check();
     callback install();
     callback open-notes();
+}
+
+/// One install, update or uninstall in the operations queue.
+export struct OpItem {
+    id: int,
+    name: string,
+    kind: string,
+    /// 0 queued, 1 running, 2 done, 3 failed, 4 cancelled
+    state: int,
+    message: string,
+    /// Negative while the progress is unknown.
+    fraction: float,
+    cancellable: bool,
+    can-retry: bool,
+    has-log: bool,
+}
+
+/// The operations queue in the footer.
+export global OpsState {
+    in property <[OpItem]> items;
+    /// "2 running · 1 failed"
+    in property <string> summary;
+    in property <bool> active;
+    in property <bool> failed;
+    in-out property <bool> log-open;
+    in-out property <string> log-title;
+    in-out property <string> log-text;
+    callback cancel(int);
+    callback retry(int);
+    callback show-log(int);
+    callback clear-finished();
 }
 
 export global ConfirmState {

@@ -10,6 +10,21 @@ pub struct AppPaths {
 
 impl AppPaths {
     pub fn detect() -> anyhow::Result<Self> {
+        // Debug builds can run against a throwaway profile, so testing never
+        // touches the real settings, database or running instance.
+        #[cfg(debug_assertions)]
+        if let Some(home) = std::env::var_os("APP_MANAGER_HOME") {
+            let home = PathBuf::from(home);
+            let paths = AppPaths {
+                config_dir: home.join("config"),
+                data_dir: home.join("data"),
+                cache_dir: home.join("cache"),
+            };
+            for dir in [&paths.config_dir, &paths.data_dir, &paths.cache_dir] {
+                std::fs::create_dir_all(dir)?;
+            }
+            return Ok(paths);
+        }
         let dirs = directories::ProjectDirs::from("", "", "AppManager")
             .ok_or_else(|| anyhow::anyhow!("could not determine the user's home folder"))?;
         let paths = AppPaths {

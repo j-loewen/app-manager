@@ -4,7 +4,7 @@
 pub mod table;
 
 use crate::process::{self, CmdOutput};
-use am_core::source::{PackageSource, ProgressFn, report};
+use am_core::source::{InstallOptions, PackageSource, ProgressFn, Scope, SearchHit, report};
 use am_core::{Package, SourceKind};
 use async_trait::async_trait;
 use std::time::Duration;
@@ -153,8 +153,91 @@ impl WinGet {
     }
 }
 
-/// WinGet's exit code when the installed package was not found by id.
-const NO_APPLICABLE_UPDATE: i32 = 0x8A15002Bu32 as i32;
+/// The rows of a `winget search` table, best matches first. WinGet itself
+/// sorts by id, so an exact name match can come after dozens of tag matches.
+/// Truncated ids (ending in `…`) cannot be installed and are left out.
+pub fn search_hits(table: &table::Table, query: &str) -> Vec<SearchHit> {
+    let q = query.trim().to_lowercase();
+    let mut hits: Vec<(u8, SearchHit)> = table
+        .rows
+        .iter()
+        .filter_map(|row| {
+            let id = row.get(1)?.clone();
+            if id.is_empty() || id.ends_with('…') {
+                return None;
+            }
+            let name = row.first().cloned().unwrap_or_default();
+            // The last column is the source, unless it is the "Match" column
+            // ("Tag: editor"), which shows up when only one source answers.
+            let source = match row.last() {
+                Some(last) if row.len() >= 4 && !last.contains(':') && !last.contains(' ') => last.clone(),
+                _ => String::new(),
+            };
+            let (n, i) = (name.to_lowercase(), id.to_lowercase());
+            let rank = if n == q {
+                0
+            } else if i == q || i.rsplit('.').next() == Some(q.as_str()) {
+                1
+            } else if n.starts_with(&q) {
+                2
+            } else if n.contains(&q) {
+                3
+            } else if i.contains(&q) {
+                4
+            } else {
+                5
+            };
+            let version = row.get(2).cloned().unwrap_or_default();
+            Some((rank, SearchHit { id, name, version, source }))
+        })
+        .collect();
+    hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase())));
+    hits.into_iter().map(|(_, h)| h).collect()
+}
+
+/// The arguments of `winget install` for a new installation.
+pub fn install_args(id: &str, options: &InstallOptions) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "install",
+        "--id",
+        id,
+        "--exact",
+        "--silent",
+        "--accept-package-agreements",
+        "--accept-source-agreements",
+        "--disable-interactivity",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    match options.scope {
+        Some(Scope::User) => args.extend(["--scope".into(), "user".into()]),
+        Some(Scope::Machine) => args.extend(["--scope".into(), "machine".into()]),
+        None => {}
+    }
+    if let Some(location) = &options.location {
+        args.extend(["--location".into(), location.display().to_string()]);
+    }
+    args
+}
+
+/// WinGet's exit code when a search or id matches nothing.
+const NO_PACKAGES_FOUND: i32 = 0x8A150014u32 as i32;
+
+/// Turns a failed WinGet run into an error that says what went wrong:
+/// the known exit codes as a sentence, others with the last output lines.
+fn check(out: &CmdOutput, command: &str) -> anyhow::Result<()> {
+    if out.success() {
+        return Ok(());
+    }
+    let code = out.code.unwrap_or(-1);
+    match crate::errors::describe(code, crate::errors::winget(code)) {
+        Some(text) => anyhow::bail!("{text}"),
+        None => {
+            anyhow::bail!("WinGet {command} failed (exit code {}): {}", crate::errors::code_text(code), out.tail(2))
+        }
+    }
+}
 
 #[async_trait]
 impl PackageSource for WinGet {
@@ -203,11 +286,28 @@ impl PackageSource for WinGet {
         ];
         let out = self.run_with_progress(&args, "WinGet", &progress).await?;
         tracing::info!("winget upgrade {id}: exit {:?}: {}", out.code, out.tail(3));
-        if out.code == Some(NO_APPLICABLE_UPDATE) {
-            anyhow::bail!("WinGet found no applicable update for {id}");
+        check(&out, "upgrade")
+    }
+
+    async fn install(&self, id: &str, options: &InstallOptions, progress: ProgressFn) -> anyhow::Result<()> {
+        report(&progress, format!("Installing {id} with WinGet…"), None);
+        let args = install_args(id, options);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = self.run_with_progress(&args, "WinGet", &progress).await?;
+        tracing::info!("winget install {id}: exit {:?}: {}", out.code, out.tail(3));
+        check(&out, "install")
+    }
+
+    async fn search(&self, query: &str) -> anyhow::Result<Vec<SearchHit>> {
+        let query = query.trim();
+        anyhow::ensure!(!query.is_empty(), "nothing to search for");
+        let out =
+            self.run(&["search", query, "--accept-source-agreements", "--disable-interactivity"], LIST_TIMEOUT).await?;
+        // "No package found" is an empty result, not an error.
+        if !out.success() && out.code != Some(NO_PACKAGES_FOUND) {
+            check(&out, "search")?;
         }
-        anyhow::ensure!(out.success(), "WinGet upgrade failed (exit code {:?}): {}", out.code, out.tail(2));
-        Ok(())
+        Ok(search_hits(&table::parse(&out.stdout), query))
     }
 
     async fn uninstall(&self, id: &str, progress: ProgressFn) -> anyhow::Result<()> {
@@ -215,8 +315,7 @@ impl PackageSource for WinGet {
         let args =
             ["uninstall", "--id", id, "--exact", "--silent", "--accept-source-agreements", "--disable-interactivity"];
         let out = self.run_with_progress(&args, "WinGet", &progress).await?;
-        anyhow::ensure!(out.success(), "WinGet uninstall failed (exit code {:?}): {}", out.code, out.tail(2));
-        Ok(())
+        check(&out, "uninstall")
     }
 }
 
@@ -234,6 +333,68 @@ mod tests {
             Some("msix:Microsoft.Microsoft3DViewer_8wekyb3d8bbwe")
         );
         assert_eq!(fingerprint_for_id("newdee.Magpie"), None);
+    }
+
+    #[test]
+    fn search_rows_ranked() {
+        let row = |a: &str, b: &str, c: &str, d: &str, e: &str| format!("{a:<14}{b:<28}{c:<9}{d:<15}{e}\n");
+        let out = [
+            row("Name", "Id", "Version", "Match", "Source"),
+            format!("{}\n", "-".repeat(72)),
+            row("AkelPad", "AkelPad.AkelPad", "4.9.9", "Tag: notepad", "winget"),
+            row("Notepad Next", "dail8859.NotepadNext", "0.15", "Tag: notepad", "winget"),
+            row("Notepad++", "Notepad++.Notepad++", "8.8", "", "winget"),
+            row("Cut off", "Some.Very.Long…", "1.0", "", "winget"),
+        ]
+        .concat();
+        let hits = search_hits(&table::parse(&out), "Notepad++");
+        let ids: Vec<&str> = hits.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(ids, ["Notepad++.Notepad++", "AkelPad.AkelPad", "dail8859.NotepadNext"]);
+        assert_eq!(hits[0].source, "winget");
+        assert_eq!(hits[0].version, "8.8");
+
+        let hits = search_hits(&table::parse(&out), "notepad");
+        assert_eq!(hits[0].name, "Notepad Next", "name prefix beats tag matches");
+    }
+
+    #[test]
+    fn search_without_source_column() {
+        // German headers, one source: the last column is "Übereinstimmung".
+        let row = |a: &str, b: &str, c: &str, d: &str| format!("{a:<10}{b:<20}{c:<9}{d}\n");
+        let out = [
+            row("Name", "ID", "Version", "Übereinstimmung"),
+            format!("{}\n", "-".repeat(55)),
+            row("Inkwell", "4Worlds.Inkwell", "1.5.2", "Tag: editor"),
+        ]
+        .concat();
+        let hits = search_hits(&table::parse(&out), "editor");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].source, "");
+    }
+
+    #[test]
+    fn install_arguments() {
+        let opts = InstallOptions { location: Some("D:\\Apps\\Tool".into()), scope: Some(Scope::User) };
+        let args = install_args("Some.Tool", &opts);
+        assert_eq!(args[..3], ["install", "--id", "Some.Tool"]);
+        assert!(args.windows(2).any(|w| w == ["--scope", "user"]));
+        assert!(args.windows(2).any(|w| w == ["--location", "D:\\Apps\\Tool"]));
+        assert!(!install_args("X", &InstallOptions::default()).contains(&"--scope".to_string()));
+    }
+
+    /// Runs the real WinGet: `cargo test -p am-sources -- --ignored winget_live`.
+    #[tokio::test]
+    #[ignore = "needs WinGet and the network"]
+    async fn winget_live() {
+        let winget = WinGet::default();
+        let hits = winget.search("notepad++").await.unwrap();
+        assert_eq!(hits[0].id, "Notepad++.Notepad++", "{hits:?}");
+        assert!(winget.search("zzzz-no-such-app-zzzz").await.unwrap().is_empty());
+
+        let progress: ProgressFn = std::sync::Arc::new(|_| {});
+        let err =
+            winget.install("Zzzz.NoSuchPackage", &InstallOptions::default(), progress).await.unwrap_err().to_string();
+        assert_eq!(err, "WinGet found no package with this id. (exit code 0x8A150014)");
     }
 
     #[test]
