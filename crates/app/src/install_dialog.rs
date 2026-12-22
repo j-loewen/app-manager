@@ -246,6 +246,11 @@ mod tests {
     use super::*;
     use am_sources::github::{Asset, Release};
 
+    /// An absolute folder on the platform the tests run on.
+    fn folder(name: &str) -> String {
+        std::env::temp_dir().join(name).display().to_string()
+    }
+
     fn preview(asset: &str, kind: AssetKind) -> InstallPreview {
         let a = Asset { name: asset.into(), browser_download_url: String::new(), size: 3 << 20 };
         let release = Release {
@@ -273,11 +278,11 @@ mod tests {
         assert!(request(&p, &choice).is_err(), "a portable app needs a folder");
         choice.folder = "relative".into();
         assert!(request(&p, &choice).is_err(), "the folder must be absolute");
-        choice.folder = r"C:\Tools\Tool".into();
+        choice.folder = folder("Tool");
         let req = request(&p, &choice).unwrap();
         assert_eq!(req.name, "tool");
         assert_eq!(req.binding.asset_pattern, "tool-*-win-x64.zip");
-        assert_eq!(req.binding.method, InstallMethod::Zip { target_dir: r"C:\Tools\Tool".into(), keep: vec![] });
+        assert_eq!(req.binding.method, InstallMethod::Zip { target_dir: folder("Tool"), keep: vec![] });
         assert!(req.binding.portable.start_menu && req.binding.portable.register && !req.binding.portable.desktop);
         assert_eq!(req.binding.install_dir, "");
         assert_eq!(req.policy, UpdatePolicy::Inherit);
@@ -286,24 +291,16 @@ mod tests {
     #[test]
     fn installer_and_portable_exe_requests() {
         let p = preview("tool-setup-1.4.2.exe", AssetKind::Installer);
-        let choice = Choice {
-            kind: 0,
-            folder: r"D:\Apps\Tool".into(),
-            start_menu: true,
-            auto_update: true,
-            ..Default::default()
-        };
+        let choice =
+            Choice { kind: 0, folder: folder("App"), start_menu: true, auto_update: true, ..Default::default() };
         let req = request(&p, &choice).unwrap();
         assert_eq!(req.binding.method, InstallMethod::Exe { args: String::new() });
-        assert_eq!(req.binding.install_dir, r"D:\Apps\Tool");
+        assert_eq!(req.binding.install_dir, folder("App"));
         assert!(!req.binding.portable.start_menu, "installers make their own shortcuts");
         assert_eq!(req.policy, UpdatePolicy::Auto);
 
         let portable = request(&p, &Choice { exe_mode: 1, ..choice }).unwrap();
-        assert_eq!(
-            portable.binding.method,
-            InstallMethod::Portable { target_dir: r"D:\Apps\Tool".into(), exe: String::new() }
-        );
+        assert_eq!(portable.binding.method, InstallMethod::Portable { target_dir: folder("App"), exe: String::new() });
         assert!(portable.binding.portable.start_menu);
         assert_eq!(kind_index(AssetKind::PortableExe), (0, 1));
     }
