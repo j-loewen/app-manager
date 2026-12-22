@@ -68,6 +68,11 @@ impl GithubClient {
         &self.http
     }
 
+    /// The token set in Settings (empty: none).
+    pub fn token(&self) -> String {
+        self.token.read().expect("token lock").clone()
+    }
+
     pub fn set_token(&self, token: &str) {
         *self.token.write().expect("token lock") = token.trim().to_string();
     }

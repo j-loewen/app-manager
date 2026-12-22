@@ -1,11 +1,12 @@
 import { Button, LineEdit, CheckBox, ScrollView, Spinner, Palette } from "std-widgets.slint";
-import { AppItem, AppState, ConfirmState, EditState, HistoryItem, InstallState, Icons, OpItem, OpsState, RunningState, SelfUpdateState, SettingsState, Theme } from "globals.slint";
+import { AppItem, AppState, ConfirmState, EditState, ExploreItem, ExploreState, HistoryItem, InstallState, Icons, OpItem, OpsState, RunningState, SelfUpdateState, SettingsState, Theme } from "globals.slint";
 import { IconButton, MenuRow, NavButton, Panel } from "controls.slint";
 import { AppGrid, AppList, EmptyState, ProgressLine } from "apps.slint";
 import { ConfirmDialog, EditDialog, InstallDialog, LogDialog, RunningDialog } from "dialogs.slint";
 import { HistoryPage, SettingsPage } from "pages.slint";
+import { ExplorePage } from "explore.slint";
 
-export { AppState, EditState, InstallState, SettingsState, ConfirmState, RunningState, SelfUpdateState, OpsState, AppItem, HistoryItem, OpItem }
+export { AppState, EditState, ExploreItem, ExploreState, InstallState, SettingsState, ConfirmState, RunningState, SelfUpdateState, OpsState, AppItem, HistoryItem, OpItem }
 
 component Header inherits HorizontalLayout {
     padding-left: 16px;
@@ -98,6 +99,12 @@ component Sidebar inherits Rectangle {
             badge: AppState.count-ignored;
             selected: AppState.page == "ignored";
             clicked => { AppState.page = "ignored"; root.navigate(); }
+        }
+        NavButton {
+            icon: Icons.compass;
+            label: "Explore";
+            selected: AppState.page == "explore";
+            clicked => { AppState.page = "explore"; ExploreState.opened(); }
         }
 
         SidebarLabel { text: "  SOURCES"; }
@@ -360,7 +367,7 @@ component Footer inherits Rectangle {
 
 component ContentArea inherits Rectangle {
     callback open-menu(item: AppItem, x: length, y: length);
-    property <bool> app-page: AppState.page != "history" && AppState.page != "settings";
+    property <bool> app-page: AppState.page != "history" && AppState.page != "settings" && AppState.page != "explore";
     border-radius: Theme.radius;
     background: Theme.surface;
     border-width: 1px;
@@ -380,6 +387,7 @@ component ContentArea inherits Rectangle {
         size: AppState.view-mode;
         open-menu(a, x, y) => { root.open-menu(a, x, y); }
     }
+    if AppState.page == "explore": ExplorePage { }
     if AppState.page == "history": HistoryPage { }
     if AppState.page == "settings": SettingsPage { }
 }

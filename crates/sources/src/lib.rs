@@ -8,6 +8,7 @@ pub mod cargo;
 pub mod chocolatey;
 pub mod engine;
 pub mod errors;
+pub mod explore;
 pub mod github;
 pub mod icons;
 pub mod install;

@@ -46,6 +46,8 @@ export struct HistoryItem {
 
 export global Icons {
     out property <image> app: @image-url("icons/app.svg");
+    out property <image> compass: @image-url("icons/compass.svg");
+    out property <image> star: @image-url("icons/star.svg");
     out property <image> refresh: @image-url("icons/refresh.svg");
     out property <image> download: @image-url("icons/download.svg");
     out property <image> plus: @image-url("icons/plus.svg");
@@ -177,6 +179,48 @@ export global EditState {
     callback check-release();
     callback browse-folder();
     callback browse-exe();
+}
+
+/// An app on the Explore page, from GitHub or WinGet.
+export struct ExploreItem {
+    /// `github:owner/repo` or `winget:Id`.
+    key: string,
+    name: string,
+    /// The repo owner, or the WinGet id.
+    owner: string,
+    description: string,
+    /// "47.4k"; empty for WinGet.
+    stars: string,
+    /// Language, latest release and date, or the WinGet version.
+    meta: string,
+    initial: string,
+    tint: color,
+    icon: image,
+    has-icon: bool,
+    /// 0 not installed, 1 installed, 2 update available, 3 installing.
+    state: int,
+    url: string,
+}
+
+export global ExploreState {
+    in-out property <string> text;
+    in-out property <int> category;
+    in property <[string]> categories;
+    in-out property <bool> busy;
+    in-out property <string> heading;
+    in-out property <string> note;
+    in-out property <bool> note-error;
+    in-out property <[ExploreItem]> items;
+    in-out property <[ExploreItem]> winget;
+    in-out property <bool> winget-busy;
+    /// The text the WinGet results are for (empty: no WinGet search).
+    in-out property <string> winget-for;
+
+    callback opened();
+    callback search();
+    callback pick-category(int);
+    callback install(string);
+    callback open-page(string);
 }
 
 /// Install from GitHub: look up a repo, pick a download, choose where.

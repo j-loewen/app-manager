@@ -3,6 +3,7 @@
 
 mod desktop;
 mod edit;
+mod explore_ui;
 mod install_dialog;
 mod instance;
 mod notify;
@@ -210,6 +211,7 @@ fn handle_event(ui: &MainWindow, event: Event) {
         Event::Apps(apps) => {
             with_ui(|u| u.apps = apps);
             rebuild(ui);
+            explore_ui::refresh(ui);
         }
         Event::Progress { fingerprint: Some(fp), message, fraction } => {
             with_ui(|u| u.busy.insert(fp.clone(), (message, fraction.unwrap_or(-1.0))));
@@ -274,6 +276,7 @@ fn handle_event(ui: &MainWindow, event: Event) {
             os.set_active(list.iter().any(|o| o.state.is_active()));
             os.set_failed(list.iter().any(|o| o.state == OpState::Failed));
             with_ui(|u| u.ops = list);
+            explore_ui::refresh(ui);
         }
         Event::Icons(files) => {
             with_ui(|u| {
@@ -615,6 +618,7 @@ fn main() -> anyhow::Result<()> {
     wire_running(&ui, &engine, &rt);
     wire_ops(&ui, &engine, &rt);
     install_dialog::wire(&ui, &engine, &rt);
+    explore_ui::wire(&ui, &engine, &rt);
     wire_desktop(&ui, &engine, &rt, instance.as_mut());
     updater::init(&ui, &engine, &rt, background);
     ui.global::<ConfirmState>().on_accepted(|| {
