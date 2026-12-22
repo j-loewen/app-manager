@@ -420,6 +420,7 @@ fn read_settings(ui: &MainWindow, base: &Settings) -> Settings {
         cargo_enabled: s.get_cargo_enabled(),
         npm_enabled: s.get_npm_enabled(),
         pip_enabled: s.get_pip_enabled(),
+        github_enabled: s.get_github_enabled(),
         show_msix: s.get_show_msix(),
         close_to_tray: s.get_close_to_tray(),
         notifications: s.get_notifications(),
@@ -594,6 +595,7 @@ fn main() -> anyhow::Result<()> {
         s.set_cargo_enabled(settings.cargo_enabled);
         s.set_npm_enabled(settings.npm_enabled);
         s.set_pip_enabled(settings.pip_enabled);
+        s.set_github_enabled(settings.github_enabled);
         s.set_show_msix(settings.show_msix);
         s.set_desktop_supported(desktop::SUPPORTED);
         s.set_close_to_tray(settings.close_to_tray);
@@ -623,6 +625,7 @@ fn main() -> anyhow::Result<()> {
     wire_ops(&ui, &engine, &rt);
     install_dialog::wire(&ui, &engine, &rt);
     explore_ui::wire(&ui, &engine, &rt);
+    explore_ui::set_github(&ui, &engine.settings());
     lists_ui::wire(&ui, &engine, &rt);
     wire_desktop(&ui, &engine, &rt, instance.as_mut());
     updater::init(&ui, &engine, &rt, background);
@@ -1033,7 +1036,7 @@ fn wire_edit(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle)
         let Some(ui) = weak.upgrade() else { return };
         let es = ui.global::<EditState>();
         let mut form = read_form(&es);
-        form.source_index = 3;
+        form.source_index = edit::SOURCE_GITHUB;
         // Validate only the GitHub part.
         form.version_index = 0;
         if form.method_index >= 3 && form.zip_target.trim().is_empty() {
@@ -1086,12 +1089,26 @@ fn wire_edit(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle)
 fn wire_settings(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) {
     let ss = ui.global::<SettingsState>();
 
-    let (eng, weak) = (engine.clone(), ui.as_weak());
+    let (eng, h, weak) = (engine.clone(), rt.clone(), ui.as_weak());
     ss.on_changed(move || {
         let Some(ui) = weak.upgrade() else { return };
-        let new = read_settings(&ui, &eng.settings());
+        let old = eng.settings();
+        let new = read_settings(&ui, &old);
         ui.invoke_apply_theme(theme_index(new.theme));
-        eng.save_settings(new);
+        let github_on = new.github_enabled && !old.github_enabled;
+        eng.save_settings(new.clone());
+        explore_ui::set_github(&ui, &new);
+        lists_ui::refresh(&ui);
+        if github_on {
+            // GitHub links were not checked while the source was off.
+            let eng = eng.clone();
+            h.spawn(async move { eng.refresh().await });
+        }
+        let page = ui.global::<AppState>().get_page();
+        if !new.github_enabled && page == "github" {
+            ui.global::<AppState>().set_page("installed".into());
+            ui.global::<AppState>().invoke_view_changed();
+        }
     });
 
     let (eng, weak) = (engine.clone(), ui.as_weak());
