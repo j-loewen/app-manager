@@ -189,7 +189,20 @@ export component MenuRow inherits Rectangle {
     callback clicked();
     height: 32px;
     border-radius: 4px;
-    background: touch.has-hover ? Theme.hover : transparent;
+    background: touch.has-hover || keys.has-focus ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { clicked(); }
+    // Tab reaches the row; Enter or Space picks it.
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 10px;

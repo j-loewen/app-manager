@@ -41,6 +41,10 @@ component CategoryChip inherits Rectangle {
     background: selected ? Theme.accent : touch.has-hover ? Theme.hover : transparent;
     border-width: selected ? 0px : 1px;
     border-color: Theme.stroke;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-checked: selected;
+    accessible-action-default => { clicked(); }
     label := Text {
         text: root.text;
         color: selected ? white : Theme.text-secondary;

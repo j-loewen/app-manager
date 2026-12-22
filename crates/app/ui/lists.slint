@@ -308,7 +308,7 @@ export component ImportPreviewDialog inherits Scrim {
                 wrap: word-wrap;
             }
             Text {
-                text: ListsState.preview-entries.length + " apps. Nothing is installed until you choose Install on the list.";
+                text: (ListsState.preview-entries.length == 1 ? "1 app" : ListsState.preview-entries.length + " apps") + ". Nothing is installed until you choose Install on the list.";
                 color: Theme.text-tertiary;
                 font-size: 12px;
             }

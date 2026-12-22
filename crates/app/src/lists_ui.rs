@@ -270,7 +270,7 @@ pub fn wire(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) 
         match eng.import_list(&file) {
             Ok(id) => {
                 show_list(&ui, id);
-                show_notice(&ui, &format!("Imported a list with {} apps.", file.apps.len()), false);
+                show_notice(&ui, &format!("Imported a list with {}.", crate::apps(file.apps.len())), false);
             }
             Err(e) => show_notice(&ui, &format!("Could not add the list: {e:#}"), true),
         }
@@ -333,7 +333,7 @@ pub fn wire(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) 
             return;
         }
         let cs = ui.global::<ConfirmState>();
-        cs.set_title(format!("Install {} apps from {}?", missing.len(), list.name).into());
+        cs.set_title(format!("Install {} from {}?", crate::apps(missing.len()), list.name).into());
         cs.set_text(install_text(&missing).into());
         cs.set_action("Install".into());
         let (eng, h) = (eng.clone(), h.clone());

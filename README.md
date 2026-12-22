@@ -127,6 +127,23 @@ Every install, update and uninstall goes into the operations queue. The footer s
 
 Installers run one at a time, because Windows installers block each other. GitHub downloads run side by side (three at a time) before that. Failures from WinGet and Windows Installer say what happened in a sentence ("The app is running. Close it, then try again.") with the exit code.
 
+- **Progress:** WinGet operations show their step (downloading, verifying, installing), with a progress bar while the download runs.
+- **Fewer prompts:** when Update all includes two or more WinGet apps installed for all users, they are updated in one elevated run, so Windows asks for administrator approval once. Each app still gets its own result and log. Chocolatey updates are batched the same way.
+- **Error notices** give the first line of what went wrong and a **Show log** button for the details. When several updates fail, the button opens the operations list instead.
+
+## Keyboard
+
+| Key | Action |
+|---|---|
+| Ctrl+F | Search (Esc clears it) |
+| F5 | Check for updates |
+| Ctrl+U | Update all |
+| ↑ ↓ (and ← → in the tile views), Home, End | Select an app |
+| Enter | Open the selected app's menu; Tab moves through it, Enter picks, Esc closes |
+| Delete | Hide the selected app, or show it again on Ignored & hidden |
+
+Buttons, list rows and menu entries carry labels for screen readers.
+
 ## App icons (Windows)
 
 Apps show their own icons. For each app, App Manager uses the first of these that exists:

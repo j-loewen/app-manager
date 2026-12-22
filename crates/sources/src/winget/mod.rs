@@ -103,25 +103,51 @@ impl WinGet {
     }
 
     async fn run_with_progress(&self, args: &[&str], what: &str, progress: &ProgressFn) -> anyhow::Result<CmdOutput> {
-        let percent = regex::Regex::new(r"(\d{1,3})\s*%").expect("valid regex");
-        let size = regex::Regex::new(r"([\d.]+)\s*[KMG]B\s*/\s*([\d.]+)\s*[KMG]B").expect("valid regex");
-        let what = what.to_string();
-        let progress = progress.clone();
-        process::run_streaming(&self.program, args, INSTALL_TIMEOUT, move |line| {
-            let fraction =
-                percent.captures(line).and_then(|c| c[1].parse::<f32>().ok()).map(|p| p / 100.0).or_else(|| {
-                    let c = size.captures(line)?;
-                    let (a, b) = (c[1].parse::<f32>().ok()?, c[2].parse::<f32>().ok()?);
-                    (b > 0.0).then(|| (a / b).min(1.0))
-                });
-            let text = line.trim_matches(|c: char| c == '█' || c == '▒' || c.is_whitespace());
-            if fraction.is_some() {
-                report(&progress, format!("{what}…"), fraction);
-            } else if text.len() > 3 && !text.chars().all(|c| "-\\|/".contains(c)) {
-                report(&progress, format!("{what}: {text}"), None);
+        let mut steps = Steps::new(what, progress.clone());
+        process::run_streaming(&self.program, args, INSTALL_TIMEOUT, move |line| steps.line(line)).await
+    }
+
+    /// Updates several packages in one run with administrator rights, so
+    /// Windows asks once instead of once per installer. `progress[i]`
+    /// follows `ids[i]`. Returns one result per id.
+    pub async fn update_elevated(&self, ids: &[String], progress: &[ProgressFn]) -> Vec<anyhow::Result<()>> {
+        let log = std::env::temp_dir().join(format!("app-manager-winget-{}.log", std::process::id()));
+        let mut steps: Vec<Steps> = progress.iter().map(|p| Steps::new("WinGet", p.clone())).collect();
+        for step in &mut steps {
+            step.report("Waiting for administrator approval…", None);
+        }
+        let mut current: Option<usize> = None;
+        let on_line = |line: &str| {
+            if let Some(id) = line.strip_prefix(BATCH_START) {
+                current = ids.iter().position(|i| i == id.trim());
+                if let Some(step) = current.and_then(|i| steps.get_mut(i)) {
+                    step.report(&format!("Updating {} with WinGet…", id.trim()), None);
+                }
+            } else if !line.starts_with(BATCH_END)
+                && let Some(step) = current.and_then(|i| steps.get_mut(i))
+            {
+                step.line(line);
             }
-        })
-        .await
+        };
+        let script = batch_script(&self.program, ids);
+        let timeout = INSTALL_TIMEOUT * ids.len().max(1) as u32;
+        match process::run_elevated_script(&script, &log, timeout, on_line).await {
+            Ok(out) => split_batch(&out.stdout, ids)
+                .into_iter()
+                .zip(ids)
+                .map(|(part, id)| match part {
+                    Some(out) => {
+                        tracing::info!("winget upgrade {id} (elevated): exit {:?}: {}", out.code, out.tail(3));
+                        check(&out, "upgrade")
+                    }
+                    None => Err(anyhow::anyhow!("WinGet did not get to {id}")),
+                })
+                .collect(),
+            Err(e) => {
+                let message = format!("{e:#}");
+                ids.iter().map(|_| Err(anyhow::anyhow!(message.clone()))).collect()
+            }
+        }
     }
 
     /// Adds a blocking pin so `winget upgrade --all` skips the package.
@@ -228,6 +254,109 @@ pub fn install_args(id: &str, options: &InstallOptions) -> Vec<String> {
 }
 
 /// WinGet's exit code when a search or id matches nothing.
+/// Marks where each package's output starts and ends in a batch log.
+const BATCH_START: &str = "@@app-manager start ";
+const BATCH_END: &str = "@@app-manager end ";
+
+/// The PowerShell script that upgrades `ids` one after another, marking
+/// each package's output and exit code.
+fn batch_script(program: &str, ids: &[String]) -> String {
+    let list = ids.iter().map(|id| process::ps_quote(id)).collect::<Vec<_>>().join(",");
+    format!(
+        "foreach ($id in @({list})) {{ Write-Output ('{BATCH_START}' + $id); \
+         & {program} upgrade --id $id --exact --silent --accept-package-agreements --accept-source-agreements \
+         --disable-interactivity; Write-Output ('{BATCH_END}' + $id + ' ' + $LASTEXITCODE) }}",
+        program = process::ps_quote(program)
+    )
+}
+
+/// Each package's output and exit code from a batch log, in `ids` order;
+/// `None` for a package the run did not finish.
+fn split_batch(log: &str, ids: &[String]) -> Vec<Option<CmdOutput>> {
+    let mut parts: Vec<Option<CmdOutput>> = ids.iter().map(|_| None).collect();
+    let mut current: Option<(usize, String)> = None;
+    for line in log.lines() {
+        let line = line.trim_end();
+        if let Some(id) = line.strip_prefix(BATCH_START) {
+            current = ids.iter().position(|i| i == id.trim()).map(|i| (i, String::new()));
+        } else if let Some(rest) = line.strip_prefix(BATCH_END) {
+            let code = rest.rsplit_once(' ').and_then(|(_, c)| c.trim().parse::<i32>().ok());
+            if let Some((i, text)) = current.take() {
+                parts[i] = Some(CmdOutput { code, stdout: text, stderr: String::new() });
+            }
+        } else if let Some((_, text)) = current.as_mut() {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    parts
+}
+
+/// Turns WinGet's output into progress: the step it is at (downloading,
+/// verifying, installing) and the download percentage.
+struct Steps {
+    what: String,
+    step: String,
+    progress: ProgressFn,
+    percent: regex::Regex,
+    size: regex::Regex,
+}
+
+impl Steps {
+    fn new(what: &str, progress: ProgressFn) -> Steps {
+        Steps {
+            what: what.to_string(),
+            step: String::new(),
+            progress,
+            percent: regex::Regex::new(r"(\d{1,3})\s*%").expect("valid regex"),
+            size: regex::Regex::new(r"([\d.]+)\s*[KMG]B\s*/\s*([\d.]+)\s*[KMG]B").expect("valid regex"),
+        }
+    }
+
+    fn report(&self, message: &str, fraction: Option<f32>) {
+        report(&self.progress, message.to_string(), fraction);
+    }
+
+    fn line(&mut self, line: &str) {
+        let fraction =
+            self.percent.captures(line).and_then(|c| c[1].parse::<f32>().ok()).map(|p| p / 100.0).or_else(|| {
+                let c = self.size.captures(line)?;
+                let (a, b) = (c[1].parse::<f32>().ok()?, c[2].parse::<f32>().ok()?);
+                (b > 0.0).then(|| (a / b).min(1.0))
+            });
+        let text = line.trim_matches(|c: char| c == '█' || c == '▒' || c.is_whitespace());
+        if let Some(step) = step_of(text) {
+            self.step = step.to_string();
+        }
+        let label = if self.step.is_empty() { format!("{}…", self.what) } else { self.step.clone() };
+        if fraction.is_some() {
+            self.report(&label, fraction);
+        } else if step_of(text).is_some() {
+            self.report(&label, None);
+        } else if text.len() > 3 && !text.chars().all(|c| "-\\|/".contains(c)) {
+            self.report(&format!("{}: {text}", self.what), None);
+        }
+    }
+}
+
+/// The step a WinGet output line starts.
+fn step_of(line: &str) -> Option<&'static str> {
+    let lower = line.to_lowercase();
+    if lower.starts_with("downloading ") {
+        Some("Downloading…")
+    } else if lower.contains("verified installer hash") {
+        Some("Verifying the download…")
+    } else if lower.starts_with("starting package install") {
+        Some("Installing…")
+    } else if lower.starts_with("starting package uninstall") {
+        Some("Uninstalling…")
+    } else if lower.starts_with("successfully installed") || lower.starts_with("successfully uninstalled") {
+        Some("Finishing…")
+    } else {
+        None
+    }
+}
+
 const NO_PACKAGES_FOUND: i32 = 0x8A150014u32 as i32;
 
 /// Turns a failed WinGet run into an error that says what went wrong:
@@ -328,6 +457,41 @@ impl PackageSource for WinGet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_logs_are_split_per_package() {
+        let ids = ["A.One".to_string(), "B.Two".to_string(), "C.Three".to_string()];
+        let script = batch_script("winget", &ids);
+        assert!(script.contains("@('A.One','B.Two','C.Three')"), "{script}");
+        let log = "@@app-manager start A.One\nFound A [A.One]\nSuccessfully installed\n@@app-manager end A.One 0\n\
+                   @@app-manager start B.Two\nInstaller failed\n@@app-manager end B.Two -1978335215\n\
+                   @@app-manager start C.Three\nDownloading https://x\n";
+        let parts = split_batch(log, &ids);
+        let one = parts[0].as_ref().unwrap();
+        assert_eq!(one.code, Some(0));
+        assert!(one.stdout.contains("Successfully installed") && !one.stdout.contains("B.Two"));
+        assert_eq!(parts[1].as_ref().unwrap().code, Some(-1978335215));
+        assert!(parts[2].is_none(), "not finished");
+    }
+
+    #[test]
+    fn steps_from_winget_output() {
+        assert_eq!(step_of("Downloading https://example.com/setup.exe"), Some("Downloading…"));
+        assert_eq!(step_of("Successfully verified installer hash"), Some("Verifying the download…"));
+        assert_eq!(step_of("Starting package install..."), Some("Installing…"));
+        assert_eq!(step_of("Found Git [Git.Git] Version 2.47"), None);
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        let progress: ProgressFn = std::sync::Arc::new(move |p| sink.lock().unwrap().push((p.message, p.fraction)));
+        let mut steps = Steps::new("WinGet", progress);
+        for line in ["Downloading https://x/y.exe", "  ██████▒▒▒▒  2.00 MB / 4.00 MB", "Starting package install..."]
+        {
+            steps.line(line);
+        }
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[1], ("Downloading…".to_string(), Some(0.5)));
+        assert_eq!(seen[2].0, "Installing…");
+    }
 
     #[test]
     fn arp_and_msix_fingerprints() {
