@@ -164,7 +164,7 @@ fn start_install(engine: &Arc<Engine>, rt: &tokio::runtime::Handle, apps: Vec<Li
     rt.spawn(async move { eng.install_list(apps).await });
 }
 
-fn open_pick(ui: &MainWindow, app: ListApp) {
+pub fn open_pick(ui: &MainWindow, app: ListApp) {
     let ls = ui.global::<ListsState>();
     ls.set_pick_title(format!("Add {} to a list", app.name).into());
     ls.set_pick_new_name(SharedString::new());
@@ -180,6 +180,8 @@ fn add_picked(ui: &MainWindow, engine: &Engine, id: i64) {
     match engine.add_to_list(id, &app) {
         Ok(()) => {
             ls.set_pick_open(false);
+            // From the install dialog: the app is in the list, nothing to install now.
+            ui.global::<crate::InstallState>().set_open(false);
             let target = list_name.unwrap_or_else(|| "the list".into());
             show_notice(ui, &format!("Added {} to {target}.", app.name), false);
         }
