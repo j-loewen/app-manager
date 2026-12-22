@@ -12,8 +12,9 @@ pub enum Theme {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ViewMode {
     LargeGrid,
+    /// Settings saved with the small tiles view, which is gone, load as this.
+    #[serde(alias = "SmallGrid")]
     MediumGrid,
-    SmallGrid,
     #[default]
     List,
 }
@@ -135,7 +136,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("am-settings-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("settings.toml");
-        let s = Settings { theme: Theme::Dark, view_mode: ViewMode::SmallGrid, ..Settings::default() };
+        let s = Settings { theme: Theme::Dark, view_mode: ViewMode::MediumGrid, ..Settings::default() };
         s.save(&file).unwrap();
         assert_eq!(Settings::load(&file), s);
 
@@ -143,6 +144,11 @@ mod tests {
         let partial = Settings::load(&file);
         assert_eq!(partial.theme, Theme::Light);
         assert_eq!(partial.check_interval_hours, 6);
+
+        // The removed small tiles view becomes medium tiles, keeping the rest.
+        std::fs::write(&file, "theme = \"Dark\"\nview_mode = \"SmallGrid\"\n").unwrap();
+        let old = Settings::load(&file);
+        assert_eq!((old.theme, old.view_mode), (Theme::Dark, ViewMode::MediumGrid));
 
         std::fs::write(&file, "theme = 42").unwrap();
         assert_eq!(Settings::load(&file), Settings::default());

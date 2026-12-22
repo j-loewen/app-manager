@@ -93,13 +93,6 @@ component Sidebar inherits Rectangle {
             clicked => { AppState.page = "updates"; root.navigate(); }
         }
         NavButton {
-            icon: Icons.branch;
-            label: "GitHub apps";
-            badge: AppState.count-github;
-            selected: AppState.page == "github";
-            clicked => { AppState.page = "github"; root.navigate(); }
-        }
-        NavButton {
             icon: Icons.eye-off;
             label: "Ignored & hidden";
             badge: AppState.count-ignored;
@@ -115,6 +108,13 @@ component Sidebar inherits Rectangle {
             dimmed: !source.available;
             selected: AppState.page == source.page;
             clicked => { AppState.page = source.page; root.navigate(); }
+        }
+        NavButton {
+            icon: Icons.branch;
+            label: "GitHub";
+            badge: AppState.count-github;
+            selected: AppState.page == "github";
+            clicked => { AppState.page = "github"; root.navigate(); }
         }
         NavButton {
             icon: Icons.monitor;
@@ -242,12 +242,6 @@ component Footer inherits Rectangle {
             tooltip: "Medium tiles";
             checked: AppState.view-mode == 1;
             clicked => { AppState.view-mode = 1; AppState.view-changed(); }
-        }
-        IconButton {
-            icon: Icons.grid-small;
-            tooltip: "Small tiles";
-            checked: AppState.view-mode == 2;
-            clicked => { AppState.view-mode = 2; AppState.view-changed(); }
         }
         IconButton {
             icon: Icons.list;
