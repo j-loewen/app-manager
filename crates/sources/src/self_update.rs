@@ -303,7 +303,7 @@ mod tests {
 
     #[test]
     fn portable_update_swaps_the_files() {
-        let base = std::env::temp_dir().join(format!("am-portable-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("am-self-portable-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let app = base.join("app");
         std::fs::create_dir_all(&app).unwrap();

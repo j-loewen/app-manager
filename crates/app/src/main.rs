@@ -49,6 +49,8 @@ struct Ui {
     icons: HashMap<String, slint::Image>,
     /// Loaded images by file, so a new icon list reloads only new files.
     icon_files: HashMap<std::path::PathBuf, slint::Image>,
+    /// What starts each app, by fingerprint.
+    launchers: HashMap<String, am_sources::launch::Target>,
     /// A newer App Manager, from the last check.
     self_update: Option<am_sources::self_update::Available>,
     /// The version last announced with a toast.
@@ -91,7 +93,7 @@ fn view_from_index(i: i32) -> ViewMode {
     }
 }
 
-fn to_item(app: &ResolvedApp, busy: Option<&(String, f32)>, icon: Option<&slint::Image>) -> AppItem {
+fn to_item(app: &ResolvedApp, busy: Option<&(String, f32)>, icon: Option<&slint::Image>, can_launch: bool) -> AppItem {
     let (r, g, b) = view::tint(&app.name);
     let location = match &app.target {
         UpdateTarget::GitHub(bind) => {
@@ -127,12 +129,14 @@ fn to_item(app: &ResolvedApp, busy: Option<&(String, f32)>, icon: Option<&slint:
         status: busy.map(|b| b.0.clone()).unwrap_or_default().into(),
         progress: busy.map(|b| b.1).unwrap_or(-1.0),
         location: location.into(),
+        // App Manager itself is already open.
+        can_launch: can_launch && !Engine::is_self(app),
     }
 }
 
 fn item(u: &Ui, app: &ResolvedApp) -> AppItem {
     let fp = &app.package.fingerprint;
-    to_item(app, u.busy.get(fp), u.icons.get(fp))
+    to_item(app, u.busy.get(fp), u.icons.get(fp), u.launchers.contains_key(fp))
 }
 
 /// "1 app", "3 apps".
@@ -322,6 +326,10 @@ fn handle_event(ui: &MainWindow, event: Event) {
             lists_ui::refresh(ui);
         }
         Event::Lists(lists) => lists_ui::set_lists(ui, lists),
+        Event::Launchers(targets) => {
+            with_ui(|u| u.launchers = targets);
+            rebuild(ui);
+        }
         Event::Icons(files) => {
             with_ui(|u| {
                 let mut loaded = HashMap::new();
@@ -659,6 +667,7 @@ fn main() -> anyhow::Result<()> {
             tray: None,
             icons: HashMap::new(),
             icon_files: HashMap::new(),
+            launchers: HashMap::new(),
             self_update: None,
             self_update_announced: None,
             ops: Vec::new(),
@@ -1107,12 +1116,26 @@ fn wire_app_state(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Ha
     let (eng, weak) = (engine.clone(), ui.as_weak());
     state.on_open_location(move |id| {
         let Some(app) = eng.app(&id) else { return };
-        let item = to_item(&app, None, None);
+        let item = to_item(&app, None, None, false);
         if let Err(e) = open::that_detached(item.location.as_str())
             && let Some(ui) = weak.upgrade()
         {
             show_notice(&ui, &format!("Could not open {}: {e}", item.location), true);
         }
+    });
+
+    let weak = ui.as_weak();
+    state.on_launch(move |id| {
+        let Some(target) = with_ui(|u| u.launchers.get(id.as_str()).cloned()) else { return };
+        let weak = weak.clone();
+        // Starting can wait for the shell (or a UAC prompt): not on the UI thread.
+        std::thread::spawn(move || {
+            if let Err(e) = am_sources::launch::start(&target) {
+                tracing::warn!("could not start {target:?}: {e}");
+                let _ = weak
+                    .upgrade_in_event_loop(move |ui| show_notice(&ui, &format!("Could not start the app: {e}"), true));
+            }
+        });
     });
 
     let weak = ui.as_weak();

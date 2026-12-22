@@ -548,7 +548,7 @@ export component MainWindow inherits Window {
                     open-menu(item, x, y) => {
                         AppState.menu-app = item;
                         root.menu-x = min(x - 190px, root.width - 236px);
-                        root.menu-y = min(y + 2px, root.height - 290px);
+                        root.menu-y = min(y + 2px, root.height - 322px);
                         app-menu.show();
                     }
                 }
@@ -581,6 +581,14 @@ export component MainWindow inherits Window {
             height: menu-layout.preferred-height;
             menu-layout := VerticalLayout {
                 padding: 4px;
+                if AppState.menu-app.can-launch: MenuRow {
+                    icon: Icons.play;
+                    text: "Open";
+                    clicked => {
+                        AppState.launch(AppState.menu-app.id);
+                        app-menu.close();
+                    }
+                }
                 if AppState.menu-app.has-update && !AppState.menu-app.busy: MenuRow {
                     icon: Icons.download;
                     text: "Update to " + AppState.menu-app.available;

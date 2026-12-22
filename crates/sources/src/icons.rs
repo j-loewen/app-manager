@@ -32,12 +32,16 @@ pub struct Msix {
     pub roots: HashMap<String, PathBuf>,
     pub names: HashMap<String, String>,
     pub display_names: HashMap<String, String>,
+    /// The family as written (`Name_PublisherId`), by its lowercase form.
+    pub families: HashMap<String, String>,
 }
 
 impl Msix {
     /// Adds a package by its full name (`Name_Version_Arch_ResourceId_PublisherId`).
     pub fn add(&mut self, full_name: &str, root: PathBuf, display_name: Option<&str>) {
-        let family = crate::winget::msix_family(full_name).to_lowercase();
+        let written = crate::winget::msix_family(full_name);
+        let family = written.to_lowercase();
+        self.families.insert(family.clone(), written);
         if let Some(name) = full_name.split('_').next() {
             self.names.insert(name.to_lowercase(), family.clone());
         }
@@ -48,18 +52,29 @@ impl Msix {
         self.roots.insert(family, root);
     }
 
-    fn root_for(&self, pkg: &Package) -> Option<&PathBuf> {
+    /// The app's package family, lowercase.
+    fn key_for(&self, pkg: &Package) -> Option<String> {
         if let Some(family) = pkg.fingerprint.strip_prefix("msix:") {
-            return self.roots.get(&family.to_lowercase());
+            return Some(family.to_lowercase());
         }
         if pkg.fingerprint.starts_with("winget:") {
-            let family = self
+            return self
                 .names
                 .get(&pkg.source_id.to_lowercase())
-                .or_else(|| self.display_names.get(&pkg.name.to_lowercase()))?;
-            return self.roots.get(family);
+                .or_else(|| self.display_names.get(&pkg.name.to_lowercase()))
+                .cloned();
         }
         None
+    }
+
+    fn root_for(&self, pkg: &Package) -> Option<&PathBuf> {
+        self.roots.get(&self.key_for(pkg)?)
+    }
+
+    /// The app's package family as written, and its install folder.
+    pub(crate) fn package_for(&self, pkg: &Package) -> Option<(&str, &PathBuf)> {
+        let key = self.key_for(pkg)?;
+        Some((self.families.get(&key)?.as_str(), self.roots.get(&key)?))
     }
 }
 
@@ -108,7 +123,7 @@ impl Shortcuts {
 
     /// The shortcut named like the app; a trailing version in the app's name
     /// (`Blockbench 5.2.4`) is ignored.
-    fn for_app(&self, name: &str) -> Option<&PathBuf> {
+    pub(crate) fn for_app(&self, name: &str) -> Option<&PathBuf> {
         let without_version: Vec<&str> = name
             .split_whitespace()
             .filter(|w| !w.trim_start_matches(['v', 'V']).starts_with(|c: char| c.is_ascii_digit()))
@@ -151,7 +166,7 @@ fn squash(s: &str) -> String {
 }
 
 /// Programs that are never the app itself.
-fn is_helper(stem: &str) -> bool {
+pub(crate) fn is_helper(stem: &str) -> bool {
     let stem = stem.to_lowercase();
     ["unins", "uninst", "update", "updater", "crash", "helper", "setup", "install", "elevate", "notification"]
         .iter()
@@ -410,14 +425,23 @@ fn cache_key(file: &Path, index: i32) -> String {
 /// in `cache_dir`. Returns fingerprint → image file; cache files no package
 /// uses any more are removed.
 pub fn resolve(packages: &[Package], cache_dir: &Path) -> HashMap<String, PathBuf> {
+    resolve_with(packages, cache_dir, &msix_packages(), &Shortcuts::start_menu())
+}
+
+/// [`resolve`] with the MSIX packages and Start menu shortcuts already read.
+pub fn resolve_with(
+    packages: &[Package],
+    cache_dir: &Path,
+    msix: &Msix,
+    shortcuts: &Shortcuts,
+) -> HashMap<String, PathBuf> {
     let _ = std::fs::create_dir_all(cache_dir);
     #[cfg(windows)]
     let _com = com::Apartment::enter();
-    let (msix, shortcuts) = (msix_packages(), Shortcuts::start_menu());
     let mut out = HashMap::new();
     let mut used = HashSet::new();
     for pkg in packages {
-        let image = match source_for(pkg, &msix, &shortcuts) {
+        let image = match source_for(pkg, msix, shortcuts) {
             Some(Source::Image(path)) => Some(path),
             Some(source @ (Source::Resource { .. } | Source::Shortcut(_))) => {
                 let (file, index) = match &source {
@@ -552,7 +576,7 @@ pub fn extract_shortcut(_lnk: &Path) -> Option<Rgba> {
 
 /// COM for the shell calls, for as long as the icon job runs.
 #[cfg(windows)]
-mod com {
+pub(crate) mod com {
     use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 
     pub struct Apartment(bool);

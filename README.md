@@ -18,6 +18,16 @@ cargo test -p am-sources -- --ignored                  # live WinGet search and 
 
 Debug builds read `APP_MANAGER_HOME`: with it set, settings, database, cache and the single-instance lock live in that folder, so a test run never touches your real profile or the running App Manager.
 
+## Starting apps
+
+Apps that can be started have a **▶** button on their entry and **Open** at the top of their ⋯ menu. Double-click still opens Edit entry.
+- **Store (MSIX) apps** start by their app ID, as the Start menu does.
+- **Other apps** start through their Start menu shortcut. If there is none, they start through their program: the one the registry names, or the matching program in the install folder.
+- **Never started:**
+  - command-line tools (console programs, and cargo, npm and pip packages);
+  - setups, uninstallers and redistributables;
+  - programs inside Windows' own folders.
+
 ## Filter
 
 The filter button in the footer chooses which apps **Installed** and **Updates** show:
