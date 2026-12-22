@@ -361,6 +361,26 @@ export global SettingsState {
     in-out property <bool> pip-enabled: true;
     in-out property <bool> github-enabled: true;
     in-out property <bool> show-msix;
+    /// The open tab: 0 General, 1 Sources.
+    in-out property <int> tab;
+    /// Per source: 0 like the general setting, 1 install automatically, 2 only show.
+    in-out property <int> winget-updates;
+    in-out property <int> scoop-updates;
+    in-out property <int> choco-updates;
+    in-out property <int> cargo-updates;
+    in-out property <int> npm-updates;
+    in-out property <int> pip-updates;
+    in-out property <int> github-updates;
+    /// New WinGet installs: 0 what the package prefers, 1 only me, 2 all users.
+    in-out property <int> winget-scope;
+    in-out property <bool> scoop-buckets: true;
+    in-out property <bool> choco-prereleases;
+    /// What a new GitHub app starts with.
+    in-out property <string> github-folder;
+    in-out property <bool> github-start-menu: true;
+    in-out property <bool> github-desktop;
+    in-out property <bool> github-prereleases;
+    in-out property <bool> github-verify: true;
     /// Tray, autostart and toasts work here (Windows for now).
     in property <bool> desktop-supported;
     in-out property <bool> close-to-tray: true;
@@ -376,6 +396,7 @@ export global SettingsState {
     callback open-data-folder();
     callback clear-history();
     callback autostart-toggled(bool);
+    callback browse-github-folder();
 }
 
 /// Updates of App Manager itself.

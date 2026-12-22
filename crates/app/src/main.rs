@@ -13,7 +13,9 @@ mod updater;
 mod view;
 
 use am_core::paths::AppPaths;
-use am_core::settings::{AutoUpdate, Settings, Theme as ThemeSetting, ViewMode};
+use am_core::settings::{
+    AutoUpdate, GithubDefaults, InstallScope, Settings, SourceUpdates, Theme as ThemeSetting, ViewMode,
+};
 use am_core::{Override, ResolvedApp, UpdatePolicy, UpdateTarget};
 use am_sources::engine::{Engine, Event, UpdateOptions};
 use am_sources::ops::{OpState, Retry};
@@ -436,10 +438,61 @@ fn write_form(es: &EditState, f: &edit::Form) {
     es.set_error(SharedString::new());
 }
 
+/// The Updates choice of a source card: 0 general, 1 automatic, 2 only show.
+fn source_updates_index(u: SourceUpdates) -> i32 {
+    match u {
+        SourceUpdates::General => 0,
+        SourceUpdates::Automatic => 1,
+        SourceUpdates::Manual => 2,
+    }
+}
+
+fn source_updates_from(index: i32) -> SourceUpdates {
+    match index {
+        1 => SourceUpdates::Automatic,
+        2 => SourceUpdates::Manual,
+        _ => SourceUpdates::General,
+    }
+}
+
+/// The per-source Updates choices, keeping only those that differ from
+/// the general setting.
+fn read_source_updates(s: &SettingsState) -> HashMap<am_core::SourceKind, SourceUpdates> {
+    use am_core::SourceKind as K;
+    [
+        (K::WinGet, s.get_winget_updates()),
+        (K::Scoop, s.get_scoop_updates()),
+        (K::Chocolatey, s.get_choco_updates()),
+        (K::Cargo, s.get_cargo_updates()),
+        (K::Npm, s.get_npm_updates()),
+        (K::Pip, s.get_pip_updates()),
+        (K::GitHub, s.get_github_updates()),
+    ]
+    .into_iter()
+    .map(|(kind, index)| (kind, source_updates_from(index)))
+    .filter(|(_, u)| *u != SourceUpdates::General)
+    .collect()
+}
+
 fn read_settings(ui: &MainWindow, base: &Settings) -> Settings {
     let s = ui.global::<SettingsState>();
     let state = ui.global::<AppState>();
     Settings {
+        source_updates: read_source_updates(&s),
+        winget_scope: match s.get_winget_scope() {
+            1 => InstallScope::User,
+            2 => InstallScope::Machine,
+            _ => InstallScope::Any,
+        },
+        scoop_update_buckets: s.get_scoop_buckets(),
+        chocolatey_prereleases: s.get_choco_prereleases(),
+        github_defaults: GithubDefaults {
+            folder: s.get_github_folder().trim().to_string(),
+            start_menu: s.get_github_start_menu(),
+            desktop: s.get_github_desktop(),
+            include_prereleases: s.get_github_prereleases(),
+            verify_checksums: s.get_github_verify(),
+        },
         theme: match s.get_theme_index() {
             1 => ThemeSetting::Light,
             2 => ThemeSetting::Dark,
@@ -639,6 +692,30 @@ fn main() -> anyhow::Result<()> {
         s.set_pip_enabled(settings.pip_enabled);
         s.set_github_enabled(settings.github_enabled);
         s.set_show_msix(settings.show_msix);
+        {
+            use am_core::SourceKind as K;
+            let index = |kind| source_updates_index(settings.source_updates(kind));
+            s.set_winget_updates(index(K::WinGet));
+            s.set_scoop_updates(index(K::Scoop));
+            s.set_choco_updates(index(K::Chocolatey));
+            s.set_cargo_updates(index(K::Cargo));
+            s.set_npm_updates(index(K::Npm));
+            s.set_pip_updates(index(K::Pip));
+            s.set_github_updates(index(K::GitHub));
+        }
+        s.set_winget_scope(match settings.winget_scope {
+            InstallScope::Any => 0,
+            InstallScope::User => 1,
+            InstallScope::Machine => 2,
+        });
+        s.set_scoop_buckets(settings.scoop_update_buckets);
+        s.set_choco_prereleases(settings.chocolatey_prereleases);
+        let gd = &settings.github_defaults;
+        s.set_github_folder(gd.folder.as_str().into());
+        s.set_github_start_menu(gd.start_menu);
+        s.set_github_desktop(gd.desktop);
+        s.set_github_prereleases(gd.include_prereleases);
+        s.set_github_verify(gd.verify_checksums);
         s.set_desktop_supported(desktop::SUPPORTED);
         s.set_close_to_tray(settings.close_to_tray);
         s.set_notifications(settings.notifications);
@@ -944,10 +1021,11 @@ fn wire_app_state(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Ha
     state.on_set_auto(move |id, auto| {
         let eng = eng.clone();
         let id = id.to_string();
-        let global_auto = eng.settings().auto_update == AutoUpdate::Install;
+        // "Automatic" by default for this app's source: no override needed.
+        let default_auto = eng.app(&id).map(|a| eng.settings().auto_install(a.target.kind())).unwrap_or(false);
         h.spawn(async move {
             eng.modify_override(id, |o| {
-                o.policy = match (auto, global_auto) {
+                o.policy = match (auto, default_auto) {
                     (true, true) | (false, false) => UpdatePolicy::Inherit,
                     (true, false) => UpdatePolicy::Auto,
                     (false, true) => UpdatePolicy::Manual,
@@ -1198,6 +1276,17 @@ fn wire_settings(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Han
         }
         // The filter lists GitHub only while it is on.
         rebuild(&ui);
+    });
+
+    let weak = ui.as_weak();
+    ss.on_browse_github_folder(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let Some(dir) = rfd::FileDialog::new().set_title("Folder for portable GitHub apps").pick_folder() else {
+            return;
+        };
+        let ss = ui.global::<SettingsState>();
+        ss.set_github_folder(dir.display().to_string().into());
+        ss.invoke_changed();
     });
 
     let (eng, weak) = (engine.clone(), ui.as_weak());

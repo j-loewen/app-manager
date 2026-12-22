@@ -20,6 +20,8 @@ const CHANGE_TIMEOUT: Duration = Duration::from_secs(60 * 30);
 pub struct Scoop {
     roots: Roots,
     buckets_updated: Mutex<Option<Instant>>,
+    /// Settings: run `scoop update` before checking.
+    update_buckets: std::sync::atomic::AtomicBool,
 }
 
 /// Scoop's user root (`%SCOOP%`, default `~\scoop`) and global root
@@ -148,7 +150,11 @@ fn has_error(text: &str) -> Option<String> {
 
 impl Scoop {
     pub fn new(roots: Roots) -> Scoop {
-        Scoop { roots, buckets_updated: Mutex::new(None) }
+        Scoop { roots, buckets_updated: Mutex::new(None), update_buckets: std::sync::atomic::AtomicBool::new(true) }
+    }
+
+    pub fn set_update_buckets(&self, on: bool) {
+        self.update_buckets.store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn detect() -> Scoop {
@@ -199,6 +205,9 @@ impl Scoop {
 
     /// `scoop update` (Scoop and its buckets), at most once an hour.
     async fn refresh_buckets(&self) {
+        if !self.update_buckets.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         {
             let last = self.buckets_updated.lock().unwrap_or_else(|e| e.into_inner());
             if last.is_some_and(|t| t.elapsed() < BUCKET_REFRESH) {

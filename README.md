@@ -27,6 +27,21 @@ The filter button in the footer chooses which apps **Installed** and **Updates**
 
 The choice is saved. The footer shows how many apps the filter leaves out, the sidebar counts follow it, and **Update all** updates only the apps it shows. **Ignored & hidden** lists everything, whatever the filter.
 
+## Settings
+
+**General** has App Manager's own updates, the theme, automatic checks, background and tray, and export/import of your corrections.
+
+**Sources** has a card for each source, with its switch and options:
+
+| Source | Options |
+|---|---|
+| All package managers and GitHub | **Updates:** like the general setting, install automatically, or only show them. An app's own choice in Edit entry wins. |
+| WinGet | **Install new apps for:** what the package prefers, only me (`--scope user`) or all users (`--scope machine`). Used by Explore and lists. |
+| Microsoft Store / MSIX | Show MSIX packages (off by default; many are part of Windows). |
+| Scoop | Update Scoop and its buckets before checking (at most once an hour). |
+| Chocolatey | Offer pre-release versions (`--pre`). |
+| GitHub | The token, and what new GitHub apps start with: the folder for portable apps (default `%LOCALAPPDATA%\Programs`), Start menu and Desktop shortcuts, pre-releases, checksum verification. The install dialog and Edit entry can change them per app. |
+
 ## Layout
 
 | Crate | Contents |
@@ -44,7 +59,7 @@ Data lives in `%LOCALAPPDATA%\AppManager\data` (database, logs) and `%APPDATA%\A
 - EXE installers with empty arguments are checked: Inno Setup, NSIS and WiX installers get their silent switches. Other installers run as they are and may show their own window.
 - Asset pattern: a glob such as `magpie-*-setup.exe`, or `re:` + regex. Left empty, the asset is picked by install type and CPU architecture.
 - Downloads are checked against `SHA256SUMS`, `checksums.txt` or `<asset>.sha256` when the release has one.
-- A GitHub token (Settings) raises the API limit from 60 to 5000 requests per hour. It is optional: without one, your own GitHub apps are still added and updated.
+- A GitHub token (Settings → Sources → GitHub) raises the API limit from 60 to 5000 requests per hour. It is optional: without one, your own GitHub apps are still added and updated.
 - **Where the token is kept:** in Windows Credential Manager (a generic credential named `AppManager/github`), not in `settings.toml`. A token left in the settings file by an older version is moved there at the next start.
 - **Settings → Sources → GitHub** turns GitHub off. Then:
   - links to repos are kept, but the apps update through their other source (or not at all);
@@ -69,7 +84,7 @@ Data lives in `%LOCALAPPDATA%\AppManager\data` (database, logs) and `%APPDATA%\A
 
 - **Shelves:** "Popular" covers repos with the `windows` topic. "Recently released" and topic shelves (Productivity, Utilities, Developer tools, Customization, Tweaks, Privacy, Security, Audio, Video, Games) narrow it down.
 - **Search:** typing searches GitHub and WinGet at once. WinGet results get their own section and install through WinGet.
-- **Browsing GitHub needs a GitHub token** (Settings). One GraphQL search also returns each repo's latest release, and repos without a download for this PC are left out.
+- **Browsing GitHub needs a GitHub token** (Settings → Sources → GitHub). One GraphQL search also returns each repo's latest release, and repos without a download for this PC are left out.
 - **Without a token**, Explore searches WinGet only. GitHub's search without a token can't tell which repos have a Windows download, so most of its results could not be installed.
 - **Spam filter:** results leave out repos younger than 90 days and repos whose name or description reads like a piracy lure (crack, keygen, activator, "free download"…). Fake "pro" versions of paid apps with bought stars are common in GitHub search.
 - Results are cached for 6 hours in `%LOCALAPPDATA%\AppManager\cache\explore`. If GitHub's limit is reached, the last result is shown together with the time the limit resets.
@@ -108,7 +123,7 @@ Lists collect apps you want together, for example for a new PC. They are in the 
 
 ## Scoop and Chocolatey
 
-Both are found automatically and can be turned off in Settings.
+Both are found automatically and can be turned off in Settings → Sources.
 
 - **Scoop:** apps and versions are read from Scoop's folders, and the latest versions from the local bucket manifests. A check runs `scoop update` (Scoop and its buckets) at most once an hour. Held apps (`scoop hold`) show no updates. Apps installed with `--global` ask for administrator approval when updated.
 - **Chocolatey:** packages are read from its `lib` folder, and updates from `choco outdated`. Chocolatey records which registry entries a package created, so an app installed through Chocolatey shows up once, as that registry entry, and updates through Chocolatey rather than WinGet. Pinned packages show no updates.
@@ -116,7 +131,7 @@ Both are found automatically and can be turned off in Settings.
 
 ## cargo, npm and pip
 
-Developer package managers, each with a switch in Settings. The app filter lists a package manager when it is installed or has apps.
+Developer package managers, each with a card in Settings → Sources. The app filter lists a package manager when it is installed or has apps.
 
 - **cargo:** binaries installed with `cargo install`, read from `~/.cargo/.crates2.json`. Latest versions come from the crates.io sparse index. An update runs `cargo install` again with the same features, building from source. Crates from git, a path or another registry show no updates.
 - **npm:** global packages (`npm ls -g`), with updates from `npm outdated -g`. An update runs `npm install -g <name>@latest`.

@@ -22,7 +22,7 @@ use crate::winget::WinGet;
 use am_core::db::{CustomEntry, Db, Export, HistoryEntry};
 use am_core::identity::{self, target_for};
 use am_core::paths::AppPaths;
-use am_core::settings::{AutoUpdate, Settings};
+use am_core::settings::Settings;
 use am_core::source::{InstallOptions, PackageSource, Progress, ProgressFn, SearchHit};
 use am_core::{
     GithubBinding, Override, Package, ResolvedApp, SourceKind, UpdatePolicy, UpdateTarget, VersionDetection,
@@ -251,7 +251,7 @@ impl Engine {
         let db = Db::open(&paths.database_file()).context("could not open the database")?;
         let settings = load_token(&paths, settings);
         let github = GithubClient::new(&settings.github_token)?;
-        Ok(Arc::new(Engine {
+        let engine = Arc::new(Engine {
             paths,
             db: Mutex::new(db),
             settings: RwLock::new(settings),
@@ -268,7 +268,9 @@ impl Engine {
             ops: Ops::default(),
             ops_sent: Mutex::new(std::time::Instant::now()),
             sink,
-        }))
+        });
+        engine.apply_source_options(&engine.settings());
+        Ok(engine)
     }
 
     fn emit(&self, event: Event) {
@@ -359,9 +361,16 @@ impl Engine {
         if let Err(e) = on_disk.save(&self.paths.settings_file()) {
             self.notice(true, format!("Could not save settings: {e:#}"));
         }
+        self.apply_source_options(&settings);
         *self.settings.write().expect("settings lock") = settings;
         self.resolve_all();
         self.emit_sources();
+    }
+
+    /// Hands the per-source options to the package managers.
+    fn apply_source_options(&self, settings: &Settings) {
+        self.scoop.set_update_buckets(settings.scoop_update_buckets);
+        self.choco.set_prereleases(settings.chocolatey_prereleases);
     }
 
     /// The GitHub client (App Manager's own updates use it too).
@@ -416,7 +425,6 @@ impl Engine {
     /// Applies overrides to the current packages and publishes the result.
     fn resolve_all(&self) {
         let settings = self.settings();
-        let global_auto = settings.auto_update == AutoUpdate::Install;
         let apps = {
             let mut st = self.state();
             let apps: Vec<ResolvedApp> = st
@@ -435,7 +443,8 @@ impl Engine {
                         _ => st.detected.get(&p.fingerprint).cloned(),
                     };
                     let available = lookup.clone().and_then(|r| r.ok().flatten());
-                    let mut app = identity::resolve(p, &ov, installed, available, global_auto);
+                    let auto = settings.auto_install(target.kind());
+                    let mut app = identity::resolve(p, &ov, installed, available, auto);
                     app.check_error = match lookup {
                         Some(Err(e)) => Some(e),
                         Some(Ok(None)) if matches!(target, UpdateTarget::GitHub(_)) => Some("no release found".into()),
@@ -818,7 +827,9 @@ impl Engine {
 
     /// Whether any app is set to update automatically on its own.
     pub fn has_auto_apps(&self) -> bool {
-        self.state().overrides.values().any(|o| o.policy == UpdatePolicy::Auto)
+        let sources_auto =
+            self.settings().source_updates.values().any(|u| *u == am_core::settings::SourceUpdates::Automatic);
+        sources_auto || self.state().overrides.values().any(|o| o.policy == UpdatePolicy::Auto)
     }
 
     /// Updates the given apps one after another, then rescans.
@@ -1354,6 +1365,14 @@ impl Engine {
         }
         self.emit_ops(true);
         let progress = self.progress_fn(Some(key.clone()));
+        let mut options = options;
+        if kind == SourceKind::WinGet && options.scope.is_none() {
+            options.scope = match self.settings().winget_scope {
+                am_core::settings::InstallScope::Any => None,
+                am_core::settings::InstallScope::User => Some(am_core::source::Scope::User),
+                am_core::settings::InstallScope::Machine => Some(am_core::source::Scope::Machine),
+            };
+        }
         let result = match self.manager(kind) {
             Some(manager) => manager.install(&id, &options, progress).await,
             None => Err(anyhow::anyhow!("installing from {} is not supported", kind.label())),

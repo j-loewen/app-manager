@@ -1,7 +1,7 @@
 //! The "Install from GitHub" dialog: looks up a repo, lets the user pick a
 //! download and a folder, and queues the install.
 
-use crate::{InstallState, MainWindow, open_track_dialog};
+use crate::{InstallState, MainWindow, SettingsState, open_track_dialog};
 use am_sources::asset_pick::{self, AssetKind, Candidate};
 use am_sources::engine::{Engine, InstallAs, InstallChoice, InstallPreview, default_portable_folder, plan_install};
 use am_sources::ops::GithubInstall;
@@ -49,6 +49,9 @@ pub struct Choice {
     pub desktop: bool,
     pub register: bool,
     pub auto_update: bool,
+    /// From the GitHub defaults in Settings.
+    pub include_prereleases: bool,
+    pub verify_checksums: bool,
 }
 
 /// Turns the dialog's choices into an install request.
@@ -71,6 +74,8 @@ pub fn request(preview: &InstallPreview, choice: &Choice) -> Result<GithubInstal
             desktop: choice.desktop,
             register: choice.register,
             auto_update: choice.auto_update,
+            include_prereleases: choice.include_prereleases,
+            verify_checksums: choice.verify_checksums,
         },
     )
 }
@@ -86,6 +91,10 @@ pub fn open(ui: &MainWindow, repo: &str) {
     is.set_folder(SharedString::new());
     is.set_error(SharedString::new());
     is.set_busy(false);
+    // Shortcuts start as Settings → Sources → GitHub says.
+    let ss = ui.global::<SettingsState>();
+    is.set_start_menu(ss.get_github_start_menu());
+    is.set_desktop(ss.get_github_desktop());
     is.set_open(true);
     if !repo.is_empty() {
         is.invoke_lookup();
@@ -153,7 +162,8 @@ pub fn wire(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) 
                 if is.get_name().is_empty() {
                     is.set_name(preview.name.as_str().into());
                 }
-                is.set_portable_folder(default_portable_folder(&is.get_name()).into());
+                let defaults = eng.settings().github_defaults;
+                is.set_portable_folder(default_portable_folder(&defaults, &is.get_name()).into());
                 is.set_folder(SharedString::new());
                 is.set_asset_index(0);
                 is.set_assets(ModelRc::new(VecModel::from(labels)));
@@ -198,6 +208,8 @@ pub fn wire(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) 
             desktop: is.get_desktop(),
             register: is.get_register(),
             auto_update: is.get_auto_update(),
+            include_prereleases: eng.settings().github_defaults.include_prereleases,
+            verify_checksums: eng.settings().github_defaults.verify_checksums,
         };
         let Some(result) = PREVIEW.with(|p| p.borrow().as_ref().map(|p| request(p, &choice))) else { return };
         match result {
