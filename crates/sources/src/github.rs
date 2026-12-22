@@ -133,14 +133,14 @@ pub fn pick_release(releases: &[Release], include_prereleases: bool) -> Option<&
 
 fn extensions(method: &InstallMethod) -> &'static [&'static str] {
     match method {
-        InstallMethod::Exe { .. } => &[".exe"],
+        InstallMethod::Exe { .. } | InstallMethod::Portable { .. } => &[".exe"],
         InstallMethod::Msi { .. } => &[".msi"],
         InstallMethod::Msix => &[".msixbundle", ".msix", ".appxbundle", ".appx"],
         InstallMethod::Zip { .. } => &[".zip"],
     }
 }
 
-fn is_checksum_file(name: &str) -> bool {
+pub(crate) fn is_checksum_file(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     n.ends_with(".sha256")
         || n.ends_with(".sha256sum")
@@ -166,7 +166,7 @@ pub fn pattern_matcher(pattern: &str) -> anyhow::Result<Matcher> {
 
 /// Score for picking an asset without a pattern: prefer this machine's
 /// architecture and installers over other files.
-fn auto_score(name: &str) -> i32 {
+pub(crate) fn auto_score(name: &str) -> i32 {
     let n = name.to_ascii_lowercase();
     let mut score = 0;
     let arm = ["arm64", "aarch64"].iter().any(|a| n.contains(a));

@@ -12,7 +12,7 @@ const HELLO: &str = "app-manager";
 const TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// What a second start asks the running instance to do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     /// Show the window (a normal start).
     Show,
@@ -20,15 +20,33 @@ pub enum Request {
     Ping,
     /// Exit (the installer, before it replaces the files).
     Quit,
+    /// Uninstall an app App Manager installed (from Windows "Installed apps").
+    Uninstall(String),
 }
 
 impl Request {
-    fn word(self) -> &'static str {
+    fn line(&self) -> String {
         match self {
-            Request::Show => "show",
-            Request::Ping => "ping",
-            Request::Quit => "quit",
+            Request::Show => "show".into(),
+            Request::Ping => "ping".into(),
+            Request::Quit => "quit".into(),
+            Request::Uninstall(fingerprint) => format!("uninstall {fingerprint}"),
         }
+    }
+
+    fn parse(line: &str) -> Option<Request> {
+        Some(match line {
+            "show" => Request::Show,
+            "ping" => Request::Ping,
+            "quit" => Request::Quit,
+            _ => {
+                let fingerprint = line.strip_prefix("uninstall ")?.trim();
+                if fingerprint.is_empty() || fingerprint.contains(char::is_whitespace) {
+                    return None;
+                }
+                Request::Uninstall(fingerprint.to_string())
+            }
+        })
     }
 }
 
@@ -59,7 +77,7 @@ fn hand_over(file: &Path, request: Request, before_send: impl FnOnce(u32)) -> Op
     stream.set_read_timeout(Some(TIMEOUT)).ok()?;
     stream.set_write_timeout(Some(TIMEOUT)).ok()?;
     before_send(pid);
-    writeln!(stream, "{HELLO} {}", request.word()).ok()?;
+    writeln!(stream, "{HELLO} {}", request.line()).ok()?;
     let mut answer = String::new();
     BufReader::new(stream).read_line(&mut answer).ok()?;
     (answer.trim() == format!("{HELLO} ok")).then_some(pid)
@@ -99,12 +117,7 @@ fn answer(mut stream: TcpStream) -> Option<Request> {
     stream.set_read_timeout(Some(TIMEOUT)).ok()?;
     let mut line = String::new();
     BufReader::new(stream.try_clone().ok()?).read_line(&mut line).ok()?;
-    let request = match line.trim().strip_prefix(HELLO)?.trim() {
-        "show" => Request::Show,
-        "ping" => Request::Ping,
-        "quit" => Request::Quit,
-        _ => return None,
-    };
+    let request = Request::parse(line.trim().strip_prefix(HELLO)?.trim())?;
     writeln!(stream, "{HELLO} ok").ok()?;
     Some(request)
 }
@@ -137,6 +150,16 @@ impl Drop for Instance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_lines() {
+        for r in [Request::Show, Request::Ping, Request::Quit, Request::Uninstall("github:a/b".into())] {
+            assert_eq!(Request::parse(&r.line()), Some(r));
+        }
+        assert_eq!(Request::parse("uninstall "), None);
+        assert_eq!(Request::parse("uninstall a b"), None);
+        assert_eq!(Request::parse("other"), None);
+    }
     use std::sync::mpsc;
 
     fn temp_file(name: &str) -> PathBuf {
@@ -164,6 +187,9 @@ mod tests {
         assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), Request::Ping);
         assert!(matches!(claim(&file, Request::Quit, |_| {}).unwrap(), Claim::Running { .. }));
         assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), Request::Quit);
+        let uninstall = Request::Uninstall("arp:user:AppManager.GitHub.a.b".into());
+        assert!(matches!(claim(&file, uninstall.clone(), |_| {}).unwrap(), Claim::Running { .. }));
+        assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), uninstall);
 
         assert!(!wait_for_exit(&file, Duration::from_millis(200)), "still running");
         drop(first);

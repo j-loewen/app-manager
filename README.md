@@ -31,10 +31,22 @@ Data lives in `%LOCALAPPDATA%\AppManager\data` (database, logs) and `%APPDATA%\A
 ## GitHub apps
 
 - **Edit entry → Source: GitHub releases** links an installed app to a repo. Its version stays the registry version.
-- **Add GitHub app** tracks an app that is not installed through an installer (portable ZIP). Its version is the one App Manager installed last.
+- **Add GitHub app** installs an app from a repo's latest release (see below). **Already installed? Track it** in that dialog only adds an app App Manager does not find (portable ZIP). Its version is the one App Manager installed last.
+- EXE installers with empty arguments are checked: Inno Setup, NSIS and WiX installers get their silent switches. Other installers run as they are and may show their own window.
 - Asset pattern: a glob such as `magpie-*-setup.exe`, or `re:` + regex. Left empty, the asset is picked by install type and CPU architecture.
 - Downloads are checked against `SHA256SUMS`, `checksums.txt` or `<asset>.sha256` when the release has one.
 - A GitHub token (Settings) raises the API limit from 60 to 5000 requests per hour.
+
+## Installing from GitHub
+
+**Add GitHub app** looks up a repo (`owner/repo` or its link) and lists the downloads of the latest release that fit this PC. Builds for other systems or CPUs, checksum files and debug symbols are left out. Setup programs come first, then MSI, MSIX, plain programs (`.exe`) and ZIP archives. The download's name becomes the asset pattern, with the version replaced by `*`, so later updates find the same file.
+
+- **Installers** (EXE, MSI) can be given a folder. App Manager passes it to Inno Setup (`/DIR=`), NSIS (`/D=`) and MSI (`INSTALLDIR`). Other installers use their default. The app's new "Installed apps" entry is linked to the repo.
+- **Portable apps** (ZIP, or an `.exe` copied as it is) go into a new or empty folder, by default `%LOCALAPPDATA%\Programs\<Name>`. Updates replace the files in the same place, so the shortcuts keep working.
+  - Start menu and Desktop shortcuts are optional.
+  - **List in Windows Installed apps** writes a per-user Uninstall entry (`HKCU\…\Uninstall\AppManager.GitHub.<owner>.<repo>`). Windows then shows the app with its version, and uninstalling it there runs `app-manager.exe --uninstall <id>`.
+  - Uninstalling deletes the folder, the shortcuts and the entry. If the app is running, App Manager asks you to close it first.
+- An `.exe` that turns out to be an installer is run as one, into the chosen folder.
 
 ## Scoop and Chocolatey
 

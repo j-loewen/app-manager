@@ -54,7 +54,7 @@ pub fn form_from(app: &ResolvedApp) -> Form {
             SourceKind::WinGet | SourceKind::Scoop | SourceKind::Chocolatey => p.source_id.clone(),
             _ => String::new(),
         },
-        installer_args: "/S".into(),
+        installer_args: String::new(),
         verify: true,
         hidden: ov.hidden,
         pin_winget: ov.winget_pin.is_some(),
@@ -122,12 +122,16 @@ fn fill_github(f: &mut Form, b: &GithubBinding) {
             f.zip_target = target_dir.clone();
             f.zip_keep = keep.join(", ");
         }
+        InstallMethod::Portable { target_dir, .. } => {
+            f.method_index = 4;
+            f.zip_target = target_dir.clone();
+        }
     }
 }
 
 /// A fresh form for "Add GitHub app".
 pub fn new_github_form() -> Form {
-    Form { source_index: 3, installer_args: "/S".into(), verify: true, version_index: 1, ..Default::default() }
+    Form { source_index: 3, verify: true, version_index: 1, ..Default::default() }
 }
 
 /// Builds the override from the form, keeping what the form does not show
@@ -156,21 +160,28 @@ pub fn override_from(
             let method = match form.method_index {
                 1 => InstallMethod::Msi { args: form.installer_args.trim().to_string() },
                 2 => InstallMethod::Msix,
-                3 => {
-                    if form.zip_target.trim().is_empty() {
-                        return Err("Choose the folder the ZIP app is installed in.".into());
-                    }
-                    InstallMethod::Zip {
-                        target_dir: form.zip_target.trim().to_string(),
-                        keep: form
-                            .zip_keep
-                            .split([',', ';'])
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(String::from)
-                            .collect(),
-                    }
+                3 | 4 if form.zip_target.trim().is_empty() => {
+                    return Err("Choose the folder the portable app is installed in.".into());
                 }
+                4 => InstallMethod::Portable {
+                    target_dir: form.zip_target.trim().to_string(),
+                    exe: match &base.binding {
+                        SourceBinding::GitHub(GithubBinding {
+                            method: InstallMethod::Portable { exe, .. }, ..
+                        }) => exe.clone(),
+                        _ => String::new(),
+                    },
+                },
+                3 => InstallMethod::Zip {
+                    target_dir: form.zip_target.trim().to_string(),
+                    keep: form
+                        .zip_keep
+                        .split([',', ';'])
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                        .collect(),
+                },
                 _ => InstallMethod::Exe { args: form.installer_args.trim().to_string() },
             };
             let binding = GithubBinding {
@@ -179,6 +190,15 @@ pub fn override_from(
                 method,
                 include_prereleases: form.prereleases,
                 verify_checksums: form.verify,
+                // Set by the install flow, not shown in this form.
+                ..match &base.binding {
+                    SourceBinding::GitHub(old) => GithubBinding {
+                        install_dir: old.install_dir.clone(),
+                        portable: old.portable.clone(),
+                        ..Default::default()
+                    },
+                    _ => GithubBinding::default(),
+                }
             };
             let Some((owner, repo)) = binding.owner_repo() else {
                 return Err("Enter the repository as owner/repo.".into());
@@ -263,7 +283,7 @@ mod tests {
         let ov = override_from(&form, &app.over, "Magpie", Some("newdee.Magpie")).unwrap();
         let SourceBinding::GitHub(b) = &ov.binding else { panic!("expected GitHub") };
         assert_eq!(b.repo, "j-loewen/magpie");
-        assert_eq!(b.method, InstallMethod::Exe { args: "/S".into() });
+        assert_eq!(b.method, InstallMethod::Exe { args: String::new() });
         assert_eq!(ov.name, None, "unchanged name is not an override");
         assert_eq!(ov.winget_pin.as_deref(), Some("newdee.Magpie"));
 

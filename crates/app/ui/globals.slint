@@ -179,6 +179,38 @@ export global EditState {
     callback browse-exe();
 }
 
+/// Install from GitHub: look up a repo, pick a download, choose where.
+export global InstallState {
+    in-out property <bool> open;
+    in-out property <string> repo;
+    in-out property <bool> busy;
+    /// "v1.2.0 · 2026-11-02 · owner/repo"; empty until a release is found.
+    in-out property <string> release;
+    /// The downloads that fit this PC, best first ("name — Installer · 45 MB").
+    in-out property <[string]> assets;
+    in-out property <int> asset-index;
+    /// Of the chosen download: 0 EXE, 1 MSI, 2 MSIX, 3 ZIP.
+    in-out property <int> kind;
+    /// For an EXE: 0 run it as an installer, 1 copy it as a portable program.
+    in-out property <int> exe-mode;
+    in-out property <string> name;
+    in-out property <string> folder;
+    /// Where portable apps go by default (%LOCALAPPDATA%\Programs\<Name>).
+    in-out property <string> portable-folder;
+    in-out property <bool> start-menu: true;
+    in-out property <bool> desktop;
+    in-out property <bool> register: true;
+    in-out property <bool> auto-update;
+    in-out property <string> error;
+    out property <bool> portable: kind == 3 || (kind == 0 && exe-mode == 1);
+
+    callback lookup();
+    callback asset-selected(int);
+    callback browse();
+    callback install();
+    callback track-instead();
+}
+
 export global SettingsState {
     in-out property <int> theme-index;
     in-out property <int> auto-update-index;

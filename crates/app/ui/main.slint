@@ -1,11 +1,11 @@
 import { Button, LineEdit, CheckBox, ScrollView, Spinner, Palette } from "std-widgets.slint";
-import { AppItem, AppState, ConfirmState, EditState, HistoryItem, Icons, OpItem, OpsState, RunningState, SelfUpdateState, SettingsState, Theme } from "globals.slint";
+import { AppItem, AppState, ConfirmState, EditState, HistoryItem, InstallState, Icons, OpItem, OpsState, RunningState, SelfUpdateState, SettingsState, Theme } from "globals.slint";
 import { IconButton, MenuRow, NavButton, Panel } from "controls.slint";
 import { AppGrid, AppList, EmptyState, ProgressLine } from "apps.slint";
-import { ConfirmDialog, EditDialog, LogDialog, RunningDialog } from "dialogs.slint";
+import { ConfirmDialog, EditDialog, InstallDialog, LogDialog, RunningDialog } from "dialogs.slint";
 import { HistoryPage, SettingsPage } from "pages.slint";
 
-export { AppState, EditState, SettingsState, ConfirmState, RunningState, SelfUpdateState, OpsState, AppItem, HistoryItem, OpItem }
+export { AppState, EditState, InstallState, SettingsState, ConfirmState, RunningState, SelfUpdateState, OpsState, AppItem, HistoryItem, OpItem }
 
 component Header inherits HorizontalLayout {
     padding-left: 16px;
@@ -620,6 +620,7 @@ export component MainWindow inherits Window {
         }
     }
 
+    if InstallState.open: InstallDialog { }
     if EditState.open: EditDialog { }
     if ConfirmState.open: ConfirmDialog { }
     if RunningState.open: RunningDialog { }

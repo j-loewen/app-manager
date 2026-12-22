@@ -40,6 +40,11 @@ pub struct GithubBinding {
     pub include_prereleases: bool,
     /// Verify the download against a `SHA256SUMS` / `<asset>.sha256` asset when present.
     pub verify_checksums: bool,
+    /// Folder an EXE or MSI installer installs to, when it can be told
+    /// (Inno Setup, NSIS, MSI); empty for the installer's default.
+    pub install_dir: String,
+    /// What App Manager set up for a portable app it installed.
+    pub portable: PortableSetup,
 }
 
 impl Default for GithubBinding {
@@ -50,8 +55,28 @@ impl Default for GithubBinding {
             method: InstallMethod::default(),
             include_prereleases: false,
             verify_checksums: true,
+            install_dir: String::new(),
+            portable: PortableSetup::default(),
         }
     }
+}
+
+/// Shortcuts and registration of a portable app installed by App Manager.
+/// Apps the user added by hand (pointing at a folder they manage) keep
+/// `managed` false, so uninstalling never deletes their files.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PortableSetup {
+    /// App Manager created the install folder; uninstalling deletes it.
+    pub managed: bool,
+    pub start_menu: bool,
+    pub desktop: bool,
+    /// Listed in Windows "Installed apps" through a per-user uninstall entry.
+    pub register: bool,
+    /// The program, relative to the install folder (`app.exe`).
+    pub exe: String,
+    /// The shortcut files that were created, removed on uninstall.
+    pub links: Vec<String>,
 }
 
 impl GithubBinding {
@@ -77,11 +102,31 @@ pub enum InstallMethod {
     Msix,
     /// Extract into `target_dir`, replacing everything except the `keep` globs.
     Zip { target_dir: String, keep: Vec<String> },
+    /// A program that is a single `.exe`: copied into `target_dir` as `exe`
+    /// (empty: `<repo>.exe`), so shortcuts to it keep working.
+    Portable { target_dir: String, exe: String },
+}
+
+impl InstallMethod {
+    /// The folder a portable app (ZIP or single exe) lives in.
+    pub fn target_dir(&self) -> Option<&str> {
+        match self {
+            InstallMethod::Zip { target_dir, .. } | InstallMethod::Portable { target_dir, .. } => {
+                Some(target_dir.trim()).filter(|d| !d.is_empty())
+            }
+            _ => None,
+        }
+    }
+
+    pub fn is_portable(&self) -> bool {
+        matches!(self, InstallMethod::Zip { .. } | InstallMethod::Portable { .. })
+    }
 }
 
 impl Default for InstallMethod {
     fn default() -> Self {
-        InstallMethod::Exe { args: "/S".into() }
+        // Empty arguments: detect the installer and use its silent switches.
+        InstallMethod::Exe { args: String::new() }
     }
 }
 
@@ -422,6 +467,15 @@ mod tests {
         assert_eq!(b.owner_repo(), Some(("j-loewen", "magpie")));
         b.repo = "nope".into();
         assert_eq!(b.owner_repo(), None);
+    }
+
+    #[test]
+    fn bindings_without_new_fields_still_load() {
+        let json = r#"{"repo":"a/b","asset_pattern":"b-*.zip","method":{"kind":"Zip","target_dir":"C:/b","keep":[]}}"#;
+        let b: GithubBinding = serde_json::from_str(json).unwrap();
+        assert_eq!(b.install_dir, "");
+        assert_eq!(b.portable, PortableSetup::default());
+        assert!(b.verify_checksums, "defaults apply to missing fields");
     }
 
     #[test]

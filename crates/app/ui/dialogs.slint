@@ -1,5 +1,5 @@
 import { Button, CheckBox, ComboBox, LineEdit, ScrollView, Spinner, TextEdit, Palette } from "std-widgets.slint";
-import { ConfirmState, EditState, Icons, OpsState, RunningState, Theme } from "globals.slint";
+import { ConfirmState, EditState, Icons, InstallState, OpsState, RunningState, Theme } from "globals.slint";
 import { FormRow, Hint, IconButton, Panel } from "controls.slint";
 
 /// Dims the window and swallows clicks behind a dialog.
@@ -100,13 +100,11 @@ export component EditDialog inherits Scrim {
                     if github: FormRow {
                         label: "Install as";
                         ComboBox {
-                            model: ["EXE installer", "MSI package", "MSIX package", "ZIP (portable app)"];
+                            model: ["EXE installer", "MSI package", "MSIX package", "ZIP (portable app)", "Portable program (.exe)"];
                             current-index <=> EditState.method-index;
                             selected => {
-                                if (EditState.method-index == 0 && EditState.installer-args == "/qn /norestart") {
-                                    EditState.installer-args = "/S";
-                                } else if (EditState.method-index == 1 && (EditState.installer-args == "/S" || EditState.installer-args == "")) {
-                                    EditState.installer-args = "/qn /norestart";
+                                if (EditState.installer-args == "/qn /norestart" || EditState.installer-args == "/S") {
+                                    EditState.installer-args = "";
                                 }
                             }
                         }
@@ -115,13 +113,13 @@ export component EditDialog inherits Scrim {
                         label: "Installer arguments";
                         LineEdit {
                             text <=> EditState.installer-args;
-                            placeholder-text: "/S";
+                            placeholder-text: "Empty: install silently";
                         }
                     }
                     if github && EditState.method-index <= 1: Hint {
-                        text: "Silent switches: NSIS /S · Inno Setup /VERYSILENT /NORESTART · MSI /qn /norestart";
+                        text: "Empty: App Manager detects Inno Setup, NSIS and WiX installers and passes their silent switches (MSI: /qn /norestart).";
                     }
-                    if github && EditState.method-index == 3: FormRow {
+                    if github && EditState.method-index >= 3: FormRow {
                         label: "Install folder";
                         LineEdit {
                             text <=> EditState.zip-target;
@@ -255,6 +253,179 @@ export component EditDialog inherits Scrim {
                     text: EditState.is-new ? "Add app" : "Save";
                     primary: true;
                     clicked => { EditState.save(); }
+                }
+            }
+        }
+    }
+}
+
+/// Install from GitHub.
+export component InstallDialog inherits Scrim {
+    Panel {
+        width: min(640px, parent.width - 48px);
+        height: min(600px, parent.height - 48px);
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: "Install from GitHub";
+                    font-size: 20px;
+                    font-weight: 600;
+                    horizontal-stretch: 1;
+                }
+                IconButton {
+                    icon: Icons.close;
+                    tooltip: "Close";
+                    clicked => { InstallState.open = false; }
+                }
+            }
+
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    padding-right: 14px;
+                    spacing: 10px;
+                    alignment: start;
+
+                    FormRow {
+                        label: "Repository";
+                        LineEdit {
+                            text <=> InstallState.repo;
+                            placeholder-text: "owner/repo or https://github.com/owner/repo";
+                            accepted => { InstallState.lookup(); }
+                        }
+                        Button {
+                            text: "Look up";
+                            enabled: !InstallState.busy && InstallState.repo != "";
+                            clicked => { InstallState.lookup(); }
+                        }
+                    }
+                    if InstallState.busy: HorizontalLayout {
+                        padding-left: 162px;
+                        spacing: 8px;
+                        Spinner {
+                            indeterminate: true;
+                            width: 18px;
+                            height: 18px;
+                        }
+                        Text {
+                            text: "Looking up the latest release…";
+                            color: Theme.text-secondary;
+                            vertical-alignment: center;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    if InstallState.release != "": Text {
+                        text: InstallState.release;
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+
+                    if InstallState.assets.length > 0: SectionTitle { text: "Download"; }
+                    if InstallState.assets.length > 0: FormRow {
+                        label: "File";
+                        ComboBox {
+                            model: InstallState.assets;
+                            current-index <=> InstallState.asset-index;
+                            selected => { InstallState.asset-selected(self.current-index); }
+                        }
+                    }
+                    if InstallState.assets.length > 0 && InstallState.kind == 0: FormRow {
+                        label: "Install as";
+                        ComboBox {
+                            model: ["Run the installer", "Portable program (copy the .exe into a folder)"];
+                            current-index <=> InstallState.exe-mode;
+                            selected => {
+                                if (InstallState.portable && InstallState.folder == "") {
+                                    InstallState.folder = InstallState.portable-folder;
+                                } else if (!InstallState.portable && InstallState.folder == InstallState.portable-folder) {
+                                    InstallState.folder = "";
+                                }
+                            }
+                        }
+                    }
+
+                    if InstallState.assets.length > 0: SectionTitle { text: "Install"; }
+                    if InstallState.assets.length > 0: FormRow {
+                        label: "Name";
+                        LineEdit {
+                            text <=> InstallState.name;
+                            placeholder-text: "Name shown in the list and the Start menu";
+                        }
+                    }
+                    if InstallState.assets.length > 0 && InstallState.kind != 2: FormRow {
+                        label: "Folder";
+                        LineEdit {
+                            text <=> InstallState.folder;
+                            placeholder-text: InstallState.portable ? "C:\\Tools\\App" : "Empty: the installer's default";
+                        }
+                        Button {
+                            text: "Browse…";
+                            clicked => { InstallState.browse(); }
+                        }
+                    }
+                    if InstallState.assets.length > 0: Hint {
+                        text: InstallState.portable ? "The app goes into this folder (new or empty) and is updated there, so shortcuts keep working. Listed in Installed apps, it can be uninstalled from Windows Settings too."
+                            : InstallState.kind == 2 ? "Windows decides where MSIX packages are installed."
+                            : "A folder is passed to Inno Setup, NSIS and MSI installers. Other installers use their default or ask.";
+                    }
+                    if InstallState.assets.length > 0 && InstallState.portable: HorizontalLayout {
+                        padding-left: 162px;
+                        spacing: 16px;
+                        CheckBox {
+                            text: "Start menu shortcut";
+                            checked <=> InstallState.start-menu;
+                        }
+                        CheckBox {
+                            text: "Desktop shortcut";
+                            checked <=> InstallState.desktop;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    if InstallState.assets.length > 0 && InstallState.portable: HorizontalLayout {
+                        padding-left: 162px;
+                        CheckBox {
+                            text: "List in Windows Installed apps";
+                            checked <=> InstallState.register;
+                        }
+                    }
+                    if InstallState.assets.length > 0: HorizontalLayout {
+                        padding-left: 162px;
+                        CheckBox {
+                            text: "Install updates automatically";
+                            checked <=> InstallState.auto-update;
+                        }
+                    }
+                }
+            }
+
+            if InstallState.error != "": Text {
+                text: InstallState.error;
+                color: Theme.danger;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                Button {
+                    text: "Already installed? Track it";
+                    clicked => { InstallState.track-instead(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Button {
+                    text: "Cancel";
+                    clicked => { InstallState.open = false; }
+                }
+                Button {
+                    text: "Install";
+                    primary: true;
+                    enabled: !InstallState.busy && InstallState.assets.length > 0;
+                    clicked => { InstallState.install(); }
                 }
             }
         }

@@ -59,6 +59,20 @@ pub async fn download(
     Ok(dest)
 }
 
+/// Installs a portable program that is a single `.exe`: copies it into
+/// `target` as `exe_name`, replacing the old one (which fails while it runs).
+pub async fn install_portable_exe(file: &Path, target: &Path, exe_name: &str) -> anyhow::Result<PathBuf> {
+    tokio::fs::create_dir_all(target).await?;
+    let dest = target.join(exe_name);
+    let staging = target.join(format!(".{exe_name}.am-new"));
+    tokio::fs::copy(file, &staging).await?;
+    if let Err(e) = tokio::fs::rename(&staging, &dest).await {
+        let _ = tokio::fs::remove_file(&staging).await;
+        return Err(e).with_context(|| format!("could not replace {} — close the app and try again", dest.display()));
+    }
+    Ok(dest)
+}
+
 /// Deletes an unfinished download unless it was completed.
 struct PartFile(Option<PathBuf>);
 
@@ -128,19 +142,123 @@ pub fn parse_sha256sums(text: &str, file_name: &str) -> Option<String> {
     if lines == 1 { lone } else { None }
 }
 
+/// The setup tool an `.exe` installer was built with, which decides its
+/// silent switches and whether it can be told where to install.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstallerKind {
+    Inno,
+    Nsis,
+    /// WiX Burn bundles (often around MSI packages).
+    Burn,
+    Unknown,
+}
+
+impl InstallerKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            InstallerKind::Inno => "Inno Setup",
+            InstallerKind::Nsis => "NSIS",
+            InstallerKind::Burn => "WiX",
+            InstallerKind::Unknown => "unknown",
+        }
+    }
+}
+
+/// Recognizes the setup tool from markers in the first megabytes, where
+/// the installers keep their manifest and section table.
+pub fn installer_kind_of(bytes: &[u8]) -> InstallerKind {
+    let has = |marker: &[u8]| bytes.windows(marker.len()).any(|w| w == marker);
+    if has(b"JR.Inno.Setup") || has(b"Inno Setup Setup Data") {
+        InstallerKind::Inno
+    } else if has(b"Nullsoft.NSIS") || has(b"Nullsoft Install System") {
+        InstallerKind::Nsis
+    } else if has(b".wixburn") {
+        InstallerKind::Burn
+    } else {
+        InstallerKind::Unknown
+    }
+}
+
+pub fn installer_kind(file: &Path) -> std::io::Result<InstallerKind> {
+    use std::io::Read;
+    let mut head = Vec::with_capacity(4 << 20);
+    std::fs::File::open(file)?.take(4 << 20).read_to_end(&mut head)?;
+    Ok(installer_kind_of(&head))
+}
+
+/// The command line of an installer: normal arguments, and a tail passed
+/// as written (NSIS wants `/D=` last and unquoted, MSI wants `PROP="x y"`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InstallerArgs {
+    pub args: Vec<String>,
+    pub raw: String,
+}
+
+/// Arguments for an EXE installer. `args` empty picks the silent switches
+/// of its kind; `dir` adds the folder where the kind supports it.
+pub fn exe_args(kind: InstallerKind, args: &str, dir: &str) -> InstallerArgs {
+    let mut out = InstallerArgs {
+        args: if args.trim().is_empty() {
+            split_args(match kind {
+                InstallerKind::Inno => "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-",
+                InstallerKind::Nsis => "/S",
+                InstallerKind::Burn => "/quiet /norestart",
+                InstallerKind::Unknown => "",
+            })
+        } else {
+            split_args(args)
+        },
+        raw: String::new(),
+    };
+    let dir = dir.trim();
+    if !dir.is_empty() {
+        match kind {
+            InstallerKind::Inno => out.args.push(format!("/DIR={dir}")),
+            InstallerKind::Nsis => out.raw = format!("/D={dir}"),
+            InstallerKind::Burn | InstallerKind::Unknown => {}
+        }
+    }
+    out
+}
+
+/// Arguments for `msiexec`; the folder goes into the properties MSI
+/// packages commonly use for it.
+pub fn msi_args(file: &Path, args: &str, dir: &str) -> InstallerArgs {
+    let mut out = InstallerArgs { args: vec!["/i".into(), file.display().to_string()], raw: String::new() };
+    out.args.extend(split_args(if args.trim().is_empty() { "/qn /norestart" } else { args }));
+    let dir = dir.trim().trim_end_matches('\\');
+    if !dir.is_empty() {
+        out.raw = format!(r#"INSTALLDIR="{dir}" INSTALLFOLDER="{dir}" APPLICATIONFOLDER="{dir}""#);
+    }
+    out
+}
+
 /// Runs an installer and waits for it. Elevates through UAC when Windows
 /// says the installer needs administrator rights.
 pub async fn install(file: &Path, method: &InstallMethod, progress: &ProgressFn) -> anyhow::Result<()> {
+    install_into(file, method, "", progress).await
+}
+
+/// Like [`install`], with the folder an EXE or MSI installer should use
+/// (empty: its default).
+pub async fn install_into(file: &Path, method: &InstallMethod, dir: &str, progress: &ProgressFn) -> anyhow::Result<()> {
     match method {
         InstallMethod::Exe { args } => {
-            report(progress, "Running the installer…", None);
-            run_installer(file, &split_args(args), false).await
+            let path = file.to_path_buf();
+            let kind = tokio::task::spawn_blocking(move || installer_kind(&path)).await??;
+            if kind == InstallerKind::Unknown && args.trim().is_empty() {
+                report(progress, "Running the installer (it may show its own window)…", None);
+            } else {
+                report(progress, format!("Running the installer ({})…", kind.label()), None);
+            }
+            if !dir.trim().is_empty() && matches!(kind, InstallerKind::Burn | InstallerKind::Unknown) {
+                tracing::info!("{} installer: cannot choose its folder, it uses its default", kind.label());
+            }
+            run_installer(file, &exe_args(kind, args, dir), false).await
         }
         InstallMethod::Msi { args } => {
             report(progress, "Running the MSI installer…", None);
-            let mut all = vec!["/i".to_string(), file.display().to_string()];
-            all.extend(split_args(if args.trim().is_empty() { "/qn /norestart" } else { args }));
-            run_installer(Path::new("msiexec.exe"), &all, true).await
+            run_installer(Path::new("msiexec.exe"), &msi_args(file, args, dir), true).await
         }
         InstallMethod::Msix => {
             report(progress, "Installing the MSIX package…", None);
@@ -163,6 +281,16 @@ pub async fn install(file: &Path, method: &InstallMethod, progress: &ProgressFn)
             let (file, target, keep) = (file.to_path_buf(), PathBuf::from(target_dir.trim()), keep.clone());
             tokio::task::spawn_blocking(move || install_zip(&file, &target, &keep)).await?
         }
+        InstallMethod::Portable { target_dir, exe } => {
+            anyhow::ensure!(!target_dir.trim().is_empty(), "no target folder is set for this portable app");
+            report(progress, "Copying the program…", None);
+            let name = if exe.trim().is_empty() {
+                file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "app.exe".into())
+            } else {
+                exe.trim().to_string()
+            };
+            install_portable_exe(file, Path::new(target_dir.trim()), &name).await.map(|_| ())
+        }
     }
 }
 
@@ -171,10 +299,14 @@ fn is_success(code: i32) -> bool {
     matches!(code, 0 | 3010 | 1641)
 }
 
-async fn run_installer(program: &Path, args: &[String], elevate: bool) -> anyhow::Result<()> {
+async fn run_installer(program: &Path, command: &InstallerArgs, elevate: bool) -> anyhow::Result<()> {
     if !elevate {
         let mut cmd = tokio::process::Command::new(program);
-        cmd.args(args).kill_on_drop(true);
+        cmd.args(&command.args).kill_on_drop(true);
+        #[cfg(windows)]
+        if !command.raw.is_empty() {
+            cmd.raw_arg(&command.raw);
+        }
         match cmd.spawn() {
             Ok(mut child) => {
                 let status = tokio::time::timeout(INSTALL_TIMEOUT, child.wait())
@@ -189,13 +321,20 @@ async fn run_installer(program: &Path, args: &[String], elevate: bool) -> anyhow
             Err(e) => return Err(e).with_context(|| format!("could not start {}", program.display())),
         }
     }
-    run_elevated(program, args).await
+    run_elevated(program, command).await
 }
 
 /// Starts a program through UAC and waits for it.
-async fn run_elevated(program: &Path, args: &[String]) -> anyhow::Result<()> {
-    let arg_list =
-        args.iter().map(|a| if a.contains(' ') { format!("\"{a}\"") } else { a.clone() }).collect::<Vec<_>>().join(" ");
+async fn run_elevated(program: &Path, command: &InstallerArgs) -> anyhow::Result<()> {
+    let mut arg_list = command
+        .args
+        .iter()
+        .map(|a| if a.contains(' ') { format!("\"{a}\"") } else { a.clone() })
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !command.raw.is_empty() {
+        arg_list = format!("{arg_list} {}", command.raw).trim().to_string();
+    }
     let mut script = format!(
         "$ErrorActionPreference='Stop'; $p = Start-Process -FilePath {} -Verb RunAs -Wait -PassThru",
         ps_quote(&program.display().to_string())
@@ -255,6 +394,59 @@ pub async fn command_version(command: &str, regex: &str) -> anyhow::Result<Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installer_kinds() {
+        let pad = |marker: &[u8]| [vec![0u8; 5000], marker.to_vec(), vec![0u8; 100]].concat();
+        assert_eq!(installer_kind_of(&pad(b"<assemblyIdentity name=\"JR.Inno.Setup\"")), InstallerKind::Inno);
+        assert_eq!(installer_kind_of(&pad(b"name=\"Nullsoft.NSIS.exehead\"")), InstallerKind::Nsis);
+        assert_eq!(installer_kind_of(&pad(b".wixburn")), InstallerKind::Burn);
+        assert_eq!(installer_kind_of(&pad(b"MZ nothing")), InstallerKind::Unknown);
+    }
+
+    #[test]
+    fn installer_arguments() {
+        let inno = exe_args(InstallerKind::Inno, "", r"C:\Program Files\Tool");
+        assert_eq!(
+            inno.args,
+            ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", r"/DIR=C:\Program Files\Tool"]
+        );
+        assert_eq!(inno.raw, "");
+
+        let nsis = exe_args(InstallerKind::Nsis, "", r"D:\My Apps\Tool");
+        assert_eq!(nsis.args, ["/S"]);
+        assert_eq!(nsis.raw, r"/D=D:\My Apps\Tool", "NSIS wants /D= last and unquoted");
+
+        let custom = exe_args(InstallerKind::Nsis, "/S /NCRC", "");
+        assert_eq!(custom, InstallerArgs { args: vec!["/S".into(), "/NCRC".into()], raw: String::new() });
+
+        let unknown = exe_args(InstallerKind::Unknown, "", r"C:\Tool");
+        assert!(unknown.args.is_empty() && unknown.raw.is_empty(), "unknown installers run as they are");
+
+        let msi = msi_args(Path::new("a.msi"), "", r"C:\Tools\A B\");
+        assert_eq!(msi.args, ["/i", "a.msi", "/qn", "/norestart"]);
+        assert_eq!(
+            msi.raw,
+            r#"INSTALLDIR="C:\Tools\A B" INSTALLFOLDER="C:\Tools\A B" APPLICATIONFOLDER="C:\Tools\A B""#
+        );
+    }
+
+    #[tokio::test]
+    async fn portable_exe_is_copied_under_a_stable_name() {
+        let dir = std::env::temp_dir().join(format!("am-portable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let download = dir.join("tool-1.2.exe");
+        std::fs::write(&download, b"v1.2").unwrap();
+        let target = dir.join("Tool");
+        let exe = install_portable_exe(&download, &target, "tool.exe").await.unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"v1.2");
+        std::fs::write(&download, b"v1.3").unwrap();
+        install_portable_exe(&download, &target, "tool.exe").await.unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"v1.3");
+        assert_eq!(std::fs::read_dir(&target).unwrap().count(), 1, "no staging file left");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn unfinished_downloads_are_deleted() {

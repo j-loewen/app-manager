@@ -3,6 +3,7 @@
 
 mod desktop;
 mod edit;
+mod install_dialog;
 mod instance;
 mod notify;
 mod updater;
@@ -112,7 +113,7 @@ fn to_item(app: &ResolvedApp, busy: Option<&(String, f32)>, icon: Option<&slint:
         ignored: app.ignored,
         hidden: app.over.hidden,
         overridden: app.overridden,
-        custom: app.package.fingerprint.starts_with("github:"),
+        custom: app.package.fingerprint.starts_with("github:") && !Engine::is_managed_portable(app),
         error: app.check_error.clone().unwrap_or_default().into(),
         note: app.note.clone().unwrap_or_default().into(),
         busy: busy.is_some(),
@@ -505,6 +506,9 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let background = args.iter().any(|a| a == "--background");
     let quit = args.iter().any(|a| a == "--quit");
+    // --uninstall <fingerprint>: Windows "Installed apps" removing a portable
+    // app App Manager installed and registered.
+    let uninstall = args.iter().position(|a| a == "--uninstall").and_then(|i| args.get(i + 1)).cloned();
     // --wait-for <pid>: started by a self-update, which exits first.
     if let Some(pid) = args.iter().position(|a| a == "--wait-for").and_then(|i| args.get(i + 1)?.parse().ok()) {
         desktop::wait_for_exit(pid, Duration::from_secs(30));
@@ -512,11 +516,13 @@ fn main() -> anyhow::Result<()> {
     let paths = AppPaths::detect()?;
     // Before logging, which would empty the running instance's log file.
     let lock = paths.data_dir.join("instance");
-    let request = match (quit, background) {
-        (true, _) => instance::Request::Quit,
-        (false, true) => instance::Request::Ping,
-        (false, false) => instance::Request::Show,
+    let request = match (quit, background, &uninstall) {
+        (true, ..) => instance::Request::Quit,
+        (false, _, Some(fp)) => instance::Request::Uninstall(fp.clone()),
+        (false, true, None) => instance::Request::Ping,
+        (false, false, None) => instance::Request::Show,
     };
+    let background = background && uninstall.is_none();
     let mut instance = match instance::claim(&lock, request, desktop::allow_foreground) {
         Ok(instance::Claim::Running { pid }) => {
             if quit && !instance::wait_for_exit(&lock, Duration::from_secs(15)) {
@@ -608,6 +614,7 @@ fn main() -> anyhow::Result<()> {
     wire_settings(&ui, &engine, &rt);
     wire_running(&ui, &engine, &rt);
     wire_ops(&ui, &engine, &rt);
+    install_dialog::wire(&ui, &engine, &rt);
     wire_desktop(&ui, &engine, &rt, instance.as_mut());
     updater::init(&ui, &engine, &rt, background);
     ui.global::<ConfirmState>().on_accepted(|| {
@@ -623,6 +630,9 @@ fn main() -> anyhow::Result<()> {
     if !background {
         let engine = engine.clone();
         rt.spawn(async move { engine.refresh().await });
+    }
+    if let Some(fingerprint) = uninstall {
+        uninstall_requested(&ui, &engine, &rt, fingerprint);
     }
     {
         let (engine, weak) = (engine.clone(), ui.as_weak());
@@ -658,6 +668,32 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Windows asked to uninstall an app App Manager installed: no question,
+/// Windows already asked. Other apps are left alone, so the request cannot
+/// be used to run uninstallers.
+fn uninstall_requested(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle, fingerprint: String) {
+    show_window(ui);
+    let (eng, weak) = (engine.clone(), ui.as_weak());
+    rt.spawn(async move {
+        if eng.app(&fingerprint).is_none() {
+            eng.refresh().await;
+        }
+        match eng.app(&fingerprint) {
+            Some(app) if Engine::is_managed_portable(&app) => eng.uninstall(fingerprint).await,
+            found => {
+                let text = match found {
+                    Some(app) => {
+                        format!("{} was not installed by App Manager — uninstall it from Windows Settings.", app.name)
+                    }
+                    None => format!("App Manager does not know the app {fingerprint}."),
+                };
+                tracing::warn!("--uninstall {fingerprint}: {text}");
+                let _ = weak.upgrade_in_event_loop(move |ui| show_notice(&ui, &text, true));
+            }
+        }
+    });
+}
+
 /// Tray icon, close-to-tray, autostart and second starts.
 fn wire_desktop(
     ui: &MainWindow,
@@ -666,9 +702,9 @@ fn wire_desktop(
     instance: Option<&mut instance::Instance>,
 ) {
     if let Some(instance) = instance {
-        let weak = ui.as_weak();
+        let (eng, h, weak) = (engine.clone(), rt.clone(), ui.as_weak());
         instance.listen(move |request| {
-            let weak = weak.clone();
+            let (eng, h, weak) = (eng.clone(), h.clone(), weak.clone());
             let _ = slint::invoke_from_event_loop(move || match request {
                 instance::Request::Show => {
                     if let Some(ui) = weak.upgrade() {
@@ -679,6 +715,11 @@ fn wire_desktop(
                     let _ = slint::quit_event_loop();
                 }
                 instance::Request::Ping => {}
+                instance::Request::Uninstall(fingerprint) => {
+                    if let Some(ui) = weak.upgrade() {
+                        uninstall_requested(&ui, &eng, &h, fingerprint);
+                    }
+                }
             });
         });
     }
@@ -830,24 +871,24 @@ fn wire_app_state(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Ha
 
     let weak = ui.as_weak();
     state.on_add_github_app(move || {
-        let Some(ui) = weak.upgrade() else { return };
-        let es = ui.global::<EditState>();
-        write_form(&es, &edit::new_github_form());
-        es.set_is_new(true);
-        es.set_id(SharedString::new());
-        es.set_title("Add GitHub app".into());
-        es.set_detected("Track an app that is not found by the scan (for example a portable ZIP app) by its GitHub releases. To fix an installed app that was matched wrongly, use Edit entry on it instead.".into());
-        es.set_can_pin(false);
-        es.set_open(true);
+        if let Some(ui) = weak.upgrade() {
+            install_dialog::open(&ui, "");
+        }
     });
 
     let (eng, h, weak) = (engine.clone(), rt.clone(), ui.as_weak());
     state.on_uninstall(move |id| {
         let Some(ui) = weak.upgrade() else { return };
         let Some(app) = eng.app(&id) else { return };
-        let custom = id.starts_with("github:");
+        let managed = Engine::is_managed_portable(&app);
+        let custom = id.starts_with("github:") && !managed;
         let cs = ui.global::<ConfirmState>();
-        if custom {
+        if managed {
+            cs.set_title(format!("Uninstall {}?", app.name).into());
+            let dir = app.package.install_location.as_ref().map(|d| format!(" ({})", d.display())).unwrap_or_default();
+            cs.set_text(format!("App Manager deletes its folder{dir} and its shortcuts.").into());
+            cs.set_action("Uninstall".into());
+        } else if custom {
             cs.set_title(format!("Remove {} from the list?", app.name).into());
             cs.set_text("App Manager stops tracking it. Files that were installed stay where they are.".into());
             cs.set_action("Remove".into());
@@ -898,6 +939,21 @@ fn wire_app_state(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Ha
             ui.global::<AppState>().set_notice(SharedString::new());
         }
     });
+}
+
+/// "Track an app": adds an app that is already installed by its GitHub
+/// releases, without installing anything.
+fn open_track_dialog(ui: &MainWindow, repo: &str) {
+    let es = ui.global::<EditState>();
+    let mut form = edit::new_github_form();
+    form.repo = repo.to_string();
+    write_form(&es, &form);
+    es.set_is_new(true);
+    es.set_id(SharedString::new());
+    es.set_title("Track a GitHub app".into());
+    es.set_detected("Track an app that is already installed but not found by the scan (for example a portable ZIP app) by its GitHub releases. To fix an installed app that was matched wrongly, use Edit entry on it instead.".into());
+    es.set_can_pin(false);
+    es.set_open(true);
 }
 
 fn wire_edit(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) {
@@ -971,7 +1027,7 @@ fn wire_edit(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle)
         form.source_index = 3;
         // Validate only the GitHub part.
         form.version_index = 0;
-        if form.method_index == 3 && form.zip_target.trim().is_empty() {
+        if form.method_index >= 3 && form.zip_target.trim().is_empty() {
             form.zip_target = "-".into();
         }
         let binding = match edit::override_from(&form, &Override::default(), "", None) {
@@ -1158,6 +1214,10 @@ fn wire_ops(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) 
             Retry::Install { kind, id, name, options } => {
                 let eng = eng.clone();
                 h.spawn(async move { eng.install_package(kind, id, name, options).await });
+            }
+            Retry::InstallGithub(request) => {
+                let eng = eng.clone();
+                h.spawn(async move { eng.install_github_app(request).await });
             }
         }
     });
