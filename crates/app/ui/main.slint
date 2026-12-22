@@ -118,37 +118,13 @@ component Sidebar inherits Rectangle {
             clicked => { AppState.page = "ignored"; root.navigate(); }
         }
 
-        // Sources and lists scroll when the window is short.
+        // Lists scroll when the window is short.
         Flickable {
             vertical-stretch: 1;
             content-height: middle.preferred-height;
             middle := VerticalLayout {
                 spacing: 2px;
                 alignment: start;
-                SidebarLabel { text: "  SOURCES"; }
-                for source in AppState.sources: NavButton {
-                    icon: Icons.package;
-                    label: source.label;
-                    badge: source.count;
-                    dimmed: !source.available;
-                    selected: AppState.page == source.page;
-                    clicked => { AppState.page = source.page; root.navigate(); }
-                }
-                if SettingsState.github-enabled: NavButton {
-                    icon: Icons.branch;
-                    label: "GitHub";
-                    badge: AppState.count-github;
-                    selected: AppState.page == "github";
-                    clicked => { AppState.page = "github"; root.navigate(); }
-                }
-                NavButton {
-                    icon: Icons.monitor;
-                    label: "No update source";
-                    badge: AppState.count-local;
-                    selected: AppState.page == "src-local";
-                    clicked => { AppState.page = "src-local"; root.navigate(); }
-                }
-
                 SidebarLabel { text: "  LISTS"; }
                 for list in ListsState.lists: NavButton {
                     icon: Icons.list;
@@ -280,7 +256,7 @@ component Footer inherits Rectangle {
 
         Text {
             property <int> count: AppState.page.starts-with("list:") ? ListsState.entries.length : AppState.apps.length;
-            text: self.count == 1 ? "1 item" : self.count + " items";
+            text: (self.count == 1 ? "1 item" : self.count + " items") + (AppState.filtered-out > 0 && !AppState.page.starts-with("list:") ? " · " + AppState.filtered-out + " filtered out" : "");
             vertical-alignment: center;
             color: Theme.text-secondary;
             font-size: 12px;
@@ -368,7 +344,7 @@ component Footer inherits Rectangle {
         filter := IconButton {
             icon: Icons.sliders;
             tooltip: "Filter";
-            checked: AppState.show-hidden;
+            checked: AppState.show-hidden || AppState.filter-changed;
             clicked => { root.open-filter(self.absolute-position.x, self.absolute-position.y); }
         }
         VerticalLayout {
@@ -414,7 +390,7 @@ component ContentArea inherits Rectangle {
 
     if app-page && AppState.apps.length == 0: EmptyState {
         title: AppState.search != "" ? "No matches" : AppState.page == "updates" ? "Everything is up to date" : "Nothing here yet";
-        text: AppState.search != "" ? "No app matches \"" + AppState.search + "\"." : AppState.page == "github" ? "Link an installed app to its GitHub repo with Edit entry, or add a portable app with Add GitHub app." : AppState.busy ? "Scanning…" : "";
+        text: AppState.search != "" ? "No app matches \"" + AppState.search + "\"." : AppState.busy ? "Scanning…" : AppState.filtered-out > 0 ? "The filter leaves out " + AppState.filtered-out + " apps. Change it with the filter button below." : "";
     }
     if app-page && AppState.apps.length > 0 && AppState.view-mode == 3: AppList {
         apps: AppState.apps;
@@ -449,6 +425,8 @@ export component MainWindow inherits Window {
     property <length> pop-y;
     // Operations popup: a header row plus one 58px row per operation.
     property <length> ops-height: min(440px, max(1, OpsState.items.length) * 58px + 52px);
+    // Filter popup: a title, one row per source, a divider and the hidden-apps switch.
+    property <length> filter-height: 20px + 30px + AppState.sources.length * 32px + 17px + 32px;
     // The log dialog opens from the popup, which would stay on top of it.
     property <bool> log-open: OpsState.log-open;
     changed log-open => {
@@ -582,8 +560,8 @@ export component MainWindow inherits Window {
                     sort-menu.show();
                 }
                 open-filter(x, y) => {
-                    root.pop-x = min(x, root.width - 260px);
-                    root.pop-y = y - 4px - 60px;
+                    root.pop-x = min(x, root.width - 280px);
+                    root.pop-y = y - 4px - root.filter-height;
                     filter-menu.show();
                 }
                 open-ops(x, y) => {
@@ -739,13 +717,44 @@ export component MainWindow inherits Window {
     filter-menu := PopupWindow {
         x: root.pop-x;
         y: root.pop-y;
-        width: 250px;
+        width: 270px;
+        height: root.filter-height;
         close-policy: close-on-click-outside;
         Panel {
-            height: filter-layout.preferred-height;
-            filter-layout := VerticalLayout {
+            VerticalLayout {
                 padding: 12px;
+                padding-top: 8px;
+                Text {
+                    text: "Show apps from";
+                    height: 30px;
+                    vertical-alignment: center;
+                    font-weight: 600;
+                }
+                for entry in AppState.sources: HorizontalLayout {
+                    height: 32px;
+                    spacing: 8px;
+                    CheckBox {
+                        text: entry.label;
+                        checked: entry.shown;
+                        horizontal-stretch: 1;
+                        toggled => { AppState.toggle-source(entry.key); }
+                    }
+                    Text {
+                        text: entry.count;
+                        vertical-alignment: center;
+                        color: Theme.text-tertiary;
+                        font-size: 12px;
+                    }
+                }
+                Rectangle {
+                    height: 17px;
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.stroke;
+                    }
+                }
                 CheckBox {
+                    height: 32px;
                     text: "Show hidden and ignored apps";
                     checked <=> AppState.show-hidden;
                     toggled => { AppState.view-changed(); }

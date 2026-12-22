@@ -53,6 +53,8 @@ struct Ui {
     self_update_announced: Option<String>,
     /// The operations queue, for the log dialog.
     ops: Vec<am_sources::ops::Operation>,
+    /// Which apps Installed and Updates show.
+    filter: view::Filter,
 }
 
 thread_local! {
@@ -144,7 +146,7 @@ fn rebuild(ui: &MainWindow) {
     let search = state.get_search().to_string();
     let show_hidden = state.get_show_hidden();
     with_ui(|u| {
-        let idx = view::select(&u.apps, page, &search, sort, show_hidden);
+        let idx = view::select(&u.apps, page, &search, sort, show_hidden, &u.filter);
         let items: Vec<AppItem> = idx.iter().map(|&i| item(u, &u.apps[i])).collect();
         // The keyboard selection stays on its app, wherever the app moved.
         // When the app left the list (hidden), its neighbour takes its place.
@@ -161,22 +163,26 @@ fn rebuild(ui: &MainWindow) {
             None => None,
         };
         state.set_selected(index.map_or(-1, |i| i as i32));
-        let c = view::counts(&u.apps);
+        // What the filter leaves out of this page and search.
+        let everything = view::Filter { untracked: true, ..Default::default() };
+        let unfiltered = view::select(&u.apps, page, &search, sort, show_hidden, &everything).len();
+        state.set_filtered_out(unfiltered.saturating_sub(idx.len()) as i32);
+        let c = view::counts(&u.apps, &u.filter);
         state.set_count_installed(c.installed as i32);
         state.set_count_updates(c.updates as i32);
-        state.set_count_github(c.github as i32);
         state.set_count_ignored(c.ignored as i32);
-        let nav: Vec<SourceNav> = view::source_nav(&c, &u.sources)
+        let github = ui.global::<SettingsState>().get_github_enabled();
+        let entries: Vec<SourceEntry> = view::source_entries(&c, &u.sources, github, &u.filter)
             .into_iter()
-            .map(|s| SourceNav {
-                page: s.page.into(),
-                label: s.kind.label().into(),
-                count: s.count as i32,
-                available: s.available,
+            .map(|e| SourceEntry {
+                key: e.kind.label().into(),
+                label: if e.kind == am_core::SourceKind::Local { "No update source" } else { e.kind.label() }.into(),
+                count: e.count as i32,
+                shown: e.shown,
             })
             .collect();
-        state.set_sources(ModelRc::new(VecModel::from(nav)));
-        state.set_count_local(c.local as i32);
+        state.set_sources(ModelRc::new(VecModel::from(entries)));
+        state.set_filter_changed(u.filter.changed());
         if let Some(tray) = &u.tray {
             tray.set_updates(c.updates);
         }
@@ -603,6 +609,10 @@ fn main() -> anyhow::Result<()> {
             self_update: None,
             self_update_announced: None,
             ops: Vec::new(),
+            filter: view::Filter {
+                hidden: settings.hidden_sources.iter().copied().collect(),
+                untracked: settings.show_untracked,
+            },
         })
     });
 
@@ -857,8 +867,37 @@ fn wire_app_state(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Ha
 
     let (eng, h, weak) = (engine.clone(), rt.clone(), ui.as_weak());
     state.on_update_all(move || {
-        let fps = eng.update_candidates();
+        // What the Updates page shows: the filter leaves sources out.
+        let fps: Vec<String> = with_ui(|u| {
+            let shown: HashSet<&str> =
+                u.apps.iter().filter(|a| u.filter.shows(a)).map(|a| a.package.fingerprint.as_str()).collect();
+            eng.update_candidates().into_iter().filter(|fp| shown.contains(fp.as_str())).collect()
+        });
         request_update(&weak, &eng, &h, fps);
+    });
+
+    let (eng, weak) = (engine.clone(), ui.as_weak());
+    state.on_toggle_source(move |key| {
+        let Some(ui) = weak.upgrade() else { return };
+        let filter = with_ui(|u| {
+            match view::FILTER_SOURCES
+                .into_iter()
+                .chain([am_core::SourceKind::GitHub])
+                .find(|k| k.label() == key.as_str())
+            {
+                Some(kind) => {
+                    if !u.filter.hidden.remove(&kind) {
+                        u.filter.hidden.insert(kind);
+                    }
+                }
+                None => u.filter.untracked = !u.filter.untracked,
+            }
+            u.filter.clone()
+        });
+        let mut hidden: Vec<am_core::SourceKind> = filter.hidden.into_iter().collect();
+        hidden.sort_by_key(|k| k.label());
+        eng.save_settings(Settings { hidden_sources: hidden, show_untracked: filter.untracked, ..eng.settings() });
+        rebuild(&ui);
     });
 
     let (eng, h, weak) = (engine.clone(), rt.clone(), ui.as_weak());
@@ -1157,11 +1196,8 @@ fn wire_settings(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Han
             let eng = eng.clone();
             h.spawn(async move { eng.refresh().await });
         }
-        let page = ui.global::<AppState>().get_page();
-        if !new.github_enabled && page == "github" {
-            ui.global::<AppState>().set_page("installed".into());
-            ui.global::<AppState>().invoke_view_changed();
-        }
+        // The filter lists GitHub only while it is on.
+        rebuild(&ui);
     });
 
     let (eng, weak) = (engine.clone(), ui.as_weak());

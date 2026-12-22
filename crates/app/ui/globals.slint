@@ -27,12 +27,12 @@ export struct AppItem {
     location: string,
 }
 
-/// One package manager in the sidebar's Sources section.
-export struct SourceNav {
-    page: string,
+/// One source in the app filter.
+export struct SourceEntry {
+    key: string,
     label: string,
     count: int,
-    available: bool,
+    shown: bool,
 }
 
 export struct HistoryItem {
@@ -117,10 +117,12 @@ export global AppState {
     // Counts for the sidebar
     in property <int> count-installed;
     in property <int> count-updates;
-    in property <int> count-github;
     in property <int> count-ignored;
-    in property <[SourceNav]> sources;
-    in property <int> count-local;
+    /// The filter's sources, and whether it differs from the default.
+    in property <[SourceEntry]> sources;
+    in property <bool> filter-changed;
+    /// Apps of this page (and search) that the filter leaves out.
+    in property <int> filtered-out;
     in property <bool> winget-available: true;
     in property <bool> scoop-available;
     in property <bool> choco-available;
@@ -147,6 +149,7 @@ export global AppState {
     callback skip-version(id: string);
     callback set-ignored(id: string, ignored: bool);
     callback set-hidden(id: string, hidden: bool);
+    callback toggle-source(key: string);
     callback set-auto(id: string, auto: bool);
     callback edit(id: string);
     callback add-github-app();
