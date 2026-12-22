@@ -24,7 +24,7 @@ pub mod self_update;
 pub mod shortcut;
 pub mod winget;
 
-pub use engine::{Engine, Event, UpdateOptions};
+pub use engine::{Engine, Event, NoticeLink, UpdateOptions};
 
 /// reqwest is built without a default TLS crypto provider (to avoid the
 /// aws-lc C toolchain); install `ring` once per process.

@@ -269,7 +269,7 @@ impl Engine {
         match &result {
             Ok((_, version)) => self.notice(false, format!("{} {version} was installed.", request.name)),
             Err(e) if ops::is_cancelled(e) => {}
-            Err(e) => self.notice(true, format!("Installing {} failed: {e:#}", request.name)),
+            Err(e) => self.failure(format!("Installing {} failed: {}", request.name, brief(&format!("{e:#}"))), op),
         }
         self.refresh_locked().await;
     }

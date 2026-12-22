@@ -47,13 +47,37 @@ component VersionText inherits HorizontalLayout {
 /// One app in the list view.
 export component AppRow inherits Rectangle {
     in property <AppItem> app;
+    in property <bool> selected;
     callback open-menu(item: AppItem, x: length, y: length);
+    callback select();
 
     height: 58px;
-    background: touch.has-hover ? Theme.hover : transparent;
+    background: selected ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
+    accessible-role: list-item;
+    accessible-label: app.name;
+    accessible-description: app.has-update ? "Update to " + app.available : app.installed;
+    accessible-item-selectable: true;
+    accessible-item-selected: selected;
+
+    // Enter on the selected app opens its menu, next to the More button.
+    property <int> menu-request: AppState.menu-request;
+    changed menu-request => {
+        if (root.selected) {
+            root.open-menu(app, more.absolute-position.x, more.absolute-position.y + more.height);
+        }
+    }
 
     touch := TouchArea {
+        clicked => { root.select(); }
         double-clicked => { AppState.edit(app.id); }
+    }
+
+    if selected: Rectangle {
+        x: 0;
+        width: 3px;
+        height: 22px;
+        border-radius: 1.5px;
+        background: Theme.accent;
     }
 
     Rectangle {
@@ -172,14 +196,30 @@ export component AppRow inherits Rectangle {
 export component AppCard inherits Rectangle {
     in property <AppItem> app;
     in property <int> size;
+    in property <bool> selected;
     callback open-menu(item: AppItem, x: length, y: length);
+    callback select();
 
     border-radius: Theme.radius;
-    background: touch.has-hover ? Theme.hover : Theme.surface;
-    border-width: 1px;
-    border-color: app.has-update ? Theme.accent : Theme.stroke;
+    background: selected ? Theme.selected : touch.has-hover ? Theme.hover : Theme.surface;
+    border-width: selected ? 2px : 1px;
+    border-color: selected || app.has-update ? Theme.accent : Theme.stroke;
+    accessible-role: list-item;
+    accessible-label: app.name;
+    accessible-description: app.has-update ? "Update to " + app.available : app.installed;
+    accessible-item-selectable: true;
+    accessible-item-selected: selected;
+
+    // Enter on the selected app opens its menu at the card's top right.
+    property <int> menu-request: AppState.menu-request;
+    changed menu-request => {
+        if (root.selected) {
+            root.open-menu(app, root.absolute-position.x + root.width - 12px, root.absolute-position.y + 40px);
+        }
+    }
 
     touch := TouchArea {
+        clicked => { root.select(); }
         double-clicked => { AppState.edit(app.id); }
     }
 
@@ -265,6 +305,7 @@ export component AppCard inherits Rectangle {
                 alignment: start;
                 IconButton {
                     icon: Icons.more;
+                    tooltip: "More";
                     width: 26px;
                     height: 26px;
                     clicked => { root.open-menu(app, self.absolute-position.x, self.absolute-position.y + self.height); }
@@ -293,6 +334,7 @@ export component AppGrid inherits ScrollView {
     in property <[AppItem]> apps;
     in property <int> size;
     callback open-menu(item: AppItem, x: length, y: length);
+    callback select(index: int);
 
     property <length> pad: 14px;
     property <length> gap: 10px;
@@ -303,6 +345,21 @@ export component AppGrid inherits ScrollView {
 
     content-width: self.visible-width;
     content-height: 2 * pad + ceil(apps.length / cols) * (cell-h + gap);
+    init => { AppState.grid-cols = cols; }
+    changed cols => { AppState.grid-cols = cols; }
+
+    // Keeps the selected card in view.
+    property <int> selected: AppState.selected;
+    changed selected => {
+        if (selected >= 0) {
+            let top = pad + floor(selected / cols) * (cell-h + gap);
+            if (top - pad < -self.content-y) {
+                self.content-y = -(top - pad);
+            } else if (top + cell-h + pad > -self.content-y + self.visible-height) {
+                self.content-y = self.visible-height - (top + cell-h + pad);
+            }
+        }
+    }
 
     for app[i] in apps: AppCard {
         x: pad + mod(i, cols) * (cell-w + gap);
@@ -311,13 +368,28 @@ export component AppGrid inherits ScrollView {
         height: cell-h;
         app: app;
         size: root.size;
+        selected: i == AppState.selected;
         open-menu(a, x, y) => { root.open-menu(a, x, y); }
+        select => { root.select(i); }
     }
 }
 
 export component AppList inherits VerticalLayout {
     in property <[AppItem]> apps;
     callback open-menu(item: AppItem, x: length, y: length);
+    callback select(index: int);
+
+    // Keeps the selected row in view.
+    property <int> selected: AppState.selected;
+    changed selected => {
+        if (selected >= 0) {
+            if (selected * 58px < -list.content-y) {
+                list.content-y = -selected * 58px;
+            } else if ((selected + 1) * 58px > -list.content-y + list.visible-height) {
+                list.content-y = list.visible-height - (selected + 1) * 58px;
+            }
+        }
+    }
 
     // Column titles
     HorizontalLayout {
@@ -353,10 +425,13 @@ export component AppList inherits VerticalLayout {
         height: 1px;
         background: Theme.stroke;
     }
-    ListView {
-        for app in apps: AppRow {
+    list := ListView {
+        accessible-label: "Apps";
+        for app[i] in apps: AppRow {
             app: app;
+            selected: i == AppState.selected;
             open-menu(a, x, y) => { root.open-menu(a, x, y); }
+            select => { root.select(i); }
         }
     }
 }

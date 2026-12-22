@@ -10,6 +10,12 @@ import { ImportPreviewDialog, ListEditDialog, ListPage, ListPickDialog } from "l
 export { AppState, EditState, ExploreItem, ExploreState, FixesState, FixItem, InstallState, ListEntry, ListNav, ListsState, SettingsState, ConfirmState, RunningState, SelfUpdateState, OpsState, AppItem, HistoryItem, OpItem }
 
 component Header inherits HorizontalLayout {
+    /// Ctrl+F: focus the search box with its text selected.
+    public function focus-search() {
+        search.focus();
+        search.select-all();
+    }
+
     padding-left: 16px;
     padding-right: 16px;
     padding-top: 10px;
@@ -31,11 +37,15 @@ component Header inherits HorizontalLayout {
         vertical-alignment: center;
     }
     Rectangle { horizontal-stretch: 1; min-width: 12px; }
-    LineEdit {
+    search := LineEdit {
         width: 300px;
         placeholder-text: "Search apps";
+        accessible-label: "Search apps";
         text <=> AppState.search;
-        edited => { AppState.view-changed(); }
+        edited => {
+            AppState.selected = -1;
+            AppState.view-changed();
+        }
     }
     Button {
         text: "Check for updates";
@@ -351,6 +361,9 @@ component Footer inherits Rectangle {
                 mouse-cursor: pointer;
                 clicked => { root.open-sort(sort.absolute-position.x, sort.absolute-position.y); }
             }
+            accessible-role: button;
+            accessible-label: "Sort: " + AppState.sort-options[AppState.sort-index];
+            accessible-action-default => { root.open-sort(sort.absolute-position.x, sort.absolute-position.y); }
         }
         filter := IconButton {
             icon: Icons.sliders;
@@ -391,7 +404,8 @@ component Footer inherits Rectangle {
 
 component ContentArea inherits Rectangle {
     callback open-menu(item: AppItem, x: length, y: length);
-    property <bool> app-page: AppState.page != "history" && AppState.page != "settings" && AppState.page != "explore" && !AppState.page.starts-with("list:");
+    callback select(index: int);
+    out property <bool> app-page: AppState.page != "history" && AppState.page != "settings" && AppState.page != "explore" && !AppState.page.starts-with("list:");
     border-radius: Theme.radius;
     background: Theme.surface;
     border-width: 1px;
@@ -405,11 +419,13 @@ component ContentArea inherits Rectangle {
     if app-page && AppState.apps.length > 0 && AppState.view-mode == 3: AppList {
         apps: AppState.apps;
         open-menu(a, x, y) => { root.open-menu(a, x, y); }
+        select(i) => { root.select(i); }
     }
     if app-page && AppState.apps.length > 0 && AppState.view-mode < 3: AppGrid {
         apps: AppState.apps;
         size: AppState.view-mode;
         open-menu(a, x, y) => { root.open-menu(a, x, y); }
+        select(i) => { root.select(i); }
     }
     if AppState.page == "explore": ExplorePage { }
     if AppState.page.starts-with("list:"): ListPage { }
@@ -451,41 +467,130 @@ export component MainWindow inherits Window {
         }
     }
 
-    VerticalLayout {
-        Header { }
-        HorizontalLayout {
-            padding-left: 12px;
-            padding-right: 12px;
-            spacing: 10px;
-            Sidebar {
-                width: 220px;
-                navigate => { AppState.view-changed(); }
+    // Moves the keyboard selection by `step` apps.
+    function move-selection(step: int) {
+        if (AppState.apps.length > 0) {
+            AppState.selected = AppState.selected < 0 ? 0 : clamp(AppState.selected + step, 0, AppState.apps.length - 1);
+            keys.focus();
+        }
+    }
+
+    // Shortcuts. Keys the focused control does not use arrive here.
+    keys := FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.modifiers.control && (event.text == "f" || event.text == "F")) {
+                header.focus-search();
+                return accept;
             }
-            ContentArea {
-                horizontal-stretch: 1;
-                open-menu(item, x, y) => {
-                    AppState.menu-app = item;
-                    root.menu-x = min(x - 190px, root.width - 236px);
-                    root.menu-y = min(y + 2px, root.height - 290px);
-                    app-menu.show();
+            if (event.modifiers.control && (event.text == "u" || event.text == "U")) {
+                if (AppState.count-updates > 0 && !AppState.busy) {
+                    AppState.update-all();
+                }
+                return accept;
+            }
+            if (event.text == Key.F5) {
+                if (!AppState.busy) {
+                    AppState.refresh();
+                }
+                return accept;
+            }
+            if (event.text == Key.Escape && AppState.search != "") {
+                AppState.search = "";
+                AppState.selected = -1;
+                AppState.view-changed();
+                self.focus();
+                return accept;
+            }
+            if (!content.app-page || event.modifiers.control || event.modifiers.alt) {
+                return reject;
+            }
+            let grid = AppState.view-mode < 3;
+            if (event.text == Key.DownArrow) {
+                root.move-selection(grid ? AppState.grid-cols : 1);
+                return accept;
+            }
+            if (event.text == Key.UpArrow) {
+                root.move-selection(grid ? -AppState.grid-cols : -1);
+                return accept;
+            }
+            // The rest act on the list itself, not on a focused text field.
+            if (!self.has-focus) {
+                return reject;
+            }
+            if (grid && event.text == Key.RightArrow) {
+                root.move-selection(1);
+                return accept;
+            }
+            if (grid && event.text == Key.LeftArrow) {
+                root.move-selection(-1);
+                return accept;
+            }
+            if (event.text == Key.Home) {
+                root.move-selection(-AppState.apps.length);
+                return accept;
+            }
+            if (event.text == Key.End) {
+                root.move-selection(AppState.apps.length);
+                return accept;
+            }
+            if (AppState.selected < 0 || AppState.selected >= AppState.apps.length) {
+                return reject;
+            }
+            if (event.text == Key.Return) {
+                AppState.menu-request += 1;
+                return accept;
+            }
+            if (event.text == Key.Delete) {
+                AppState.set-hidden(AppState.apps[AppState.selected].id, !AppState.apps[AppState.selected].hidden);
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            header := Header { }
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 10px;
+                Sidebar {
+                    width: 220px;
+                    navigate => {
+                        AppState.selected = -1;
+                        AppState.view-changed();
+                    }
+                }
+                content := ContentArea {
+                    horizontal-stretch: 1;
+                    select(i) => {
+                        AppState.selected = i;
+                        keys.focus();
+                    }
+                    open-menu(item, x, y) => {
+                        AppState.menu-app = item;
+                        root.menu-x = min(x - 190px, root.width - 236px);
+                        root.menu-y = min(y + 2px, root.height - 290px);
+                        app-menu.show();
+                    }
                 }
             }
-        }
-        Footer {
-            open-sort(x, y) => {
-                root.pop-x = x;
-                root.pop-y = y - 4px - 4 * 32px - 10px;
-                sort-menu.show();
-            }
-            open-filter(x, y) => {
-                root.pop-x = min(x, root.width - 260px);
-                root.pop-y = y - 4px - 60px;
-                filter-menu.show();
-            }
-            open-ops(x, y) => {
-                root.pop-x = min(x, root.width - 470px);
-                root.pop-y = y - 4px - root.ops-height;
-                ops-menu.show();
+            Footer {
+                open-sort(x, y) => {
+                    root.pop-x = x;
+                    root.pop-y = y - 4px - 4 * 32px - 10px;
+                    sort-menu.show();
+                }
+                open-filter(x, y) => {
+                    root.pop-x = min(x, root.width - 260px);
+                    root.pop-y = y - 4px - 60px;
+                    filter-menu.show();
+                }
+                open-ops(x, y) => {
+                    root.pop-x = min(x, root.width - 470px);
+                    root.pop-y = y - 4px - root.ops-height;
+                    ops-menu.show();
+                }
             }
         }
     }
@@ -501,37 +606,58 @@ export component MainWindow inherits Window {
                 if AppState.menu-app.has-update && !AppState.menu-app.busy: MenuRow {
                     icon: Icons.download;
                     text: "Update to " + AppState.menu-app.available;
-                    clicked => { AppState.update(AppState.menu-app.id); }
+                    clicked => {
+                        AppState.update(AppState.menu-app.id);
+                        app-menu.close();
+                    }
                 }
                 if AppState.menu-app.has-update: MenuRow {
                     icon: Icons.skip;
                     text: "Skip this version";
-                    clicked => { AppState.skip-version(AppState.menu-app.id); }
+                    clicked => {
+                        AppState.skip-version(AppState.menu-app.id);
+                        app-menu.close();
+                    }
                 }
                 MenuRow {
                     icon: Icons.bolt;
                     text: AppState.menu-app.auto-update ? "Stop updating automatically" : "Update automatically";
-                    clicked => { AppState.set-auto(AppState.menu-app.id, !AppState.menu-app.auto-update); }
+                    clicked => {
+                        AppState.set-auto(AppState.menu-app.id, !AppState.menu-app.auto-update);
+                        app-menu.close();
+                    }
                 }
                 MenuRow {
                     icon: Icons.eye-off;
                     text: AppState.menu-app.ignored ? "Show updates again" : "Ignore updates";
-                    clicked => { AppState.set-ignored(AppState.menu-app.id, !AppState.menu-app.ignored); }
+                    clicked => {
+                        AppState.set-ignored(AppState.menu-app.id, !AppState.menu-app.ignored);
+                        app-menu.close();
+                    }
                 }
                 MenuRow {
                     icon: Icons.edit;
                     text: "Edit entry…";
-                    clicked => { AppState.edit(AppState.menu-app.id); }
+                    clicked => {
+                        AppState.edit(AppState.menu-app.id);
+                        app-menu.close();
+                    }
                 }
                 MenuRow {
                     icon: Icons.list;
                     text: "Add to list…";
-                    clicked => { ListsState.add-app(AppState.menu-app.id); }
+                    clicked => {
+                        ListsState.add-app(AppState.menu-app.id);
+                        app-menu.close();
+                    }
                 }
                 if AppState.menu-app.location != "": MenuRow {
                     icon: AppState.menu-app.source == "GitHub" ? Icons.link : Icons.folder;
                     text: AppState.menu-app.location.starts-with("http") ? "Open GitHub page" : "Open install folder";
-                    clicked => { AppState.open-location(AppState.menu-app.id); }
+                    clicked => {
+                        AppState.open-location(AppState.menu-app.id);
+                        app-menu.close();
+                    }
                 }
                 Rectangle {
                     height: 9px;
@@ -544,7 +670,10 @@ export component MainWindow inherits Window {
                     icon: Icons.trash;
                     danger: true;
                     text: AppState.menu-app.custom ? "Stop tracking" : "Uninstall…";
-                    clicked => { AppState.uninstall(AppState.menu-app.id); }
+                    clicked => {
+                        AppState.uninstall(AppState.menu-app.id);
+                        app-menu.close();
+                    }
                 }
             }
         }
@@ -597,7 +726,11 @@ export component MainWindow inherits Window {
                 for option[i] in AppState.sort-options: MenuRow {
                     icon: AppState.sort-index == i ? Icons.check : @image-url("");
                     text: option;
-                    clicked => { AppState.sort-index = i; AppState.view-changed(); }
+                    clicked => {
+                        AppState.sort-index = i;
+                        AppState.view-changed();
+                        sort-menu.close();
+                    }
                 }
             }
         }
@@ -649,8 +782,24 @@ export component MainWindow inherits Window {
                 horizontal-stretch: 1;
                 color: AppState.notice-error ? #5C0F08 : Theme.text;
             }
+            if AppState.notice-link != "": VerticalLayout {
+                alignment: center;
+                Button {
+                    text: AppState.notice-link;
+                    clicked => {
+                        if (AppState.notice-op >= 0) {
+                            OpsState.show-log(AppState.notice-op);
+                        } else {
+                            root.pop-x = root.width - 480px;
+                            root.pop-y = root.height - 44px - root.ops-height;
+                            ops-menu.show();
+                        }
+                    }
+                }
+            }
             IconButton {
                 icon: Icons.close;
+                tooltip: "Dismiss";
                 width: 26px;
                 height: 26px;
                 clicked => { AppState.dismiss-notice(); }

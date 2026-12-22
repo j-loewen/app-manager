@@ -107,7 +107,7 @@ pub fn wire(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) 
         h.spawn(async move {
             let result = eng.import_fixes(pending.data, chosen).await;
             let _ = weak.upgrade_in_event_loop(move |ui| match result {
-                Ok(n) => show_notice(&ui, &format!("Imported the fixes of {n} apps."), false),
+                Ok(n) => show_notice(&ui, &format!("Imported the fixes of {}.", crate::apps(n)), false),
                 Err(e) => show_notice(&ui, &format!("Import failed: {e:#}"), true),
             });
         });

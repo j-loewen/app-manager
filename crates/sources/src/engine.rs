@@ -36,6 +36,30 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
+/// What a notice links to, for the details a short message leaves out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NoticeLink {
+    #[default]
+    None,
+    /// The log of one operation.
+    Log(u64),
+    /// The Operations list (several failed).
+    Operations,
+}
+
+/// The first line of an error, short enough for a notice; the full text
+/// stays in the operation's log.
+pub fn brief(message: &str) -> String {
+    const MAX: usize = 160;
+    let line = message.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    if line.chars().count() <= MAX {
+        return line.to_string();
+    }
+    let cut: String = line.chars().take(MAX).collect();
+    let cut = cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head);
+    format!("{}…", cut.trim_end_matches([',', ';', ':']))
+}
+
 #[derive(Clone, Debug)]
 pub enum Event {
     /// The full, resolved app list.
@@ -53,6 +77,8 @@ pub enum Event {
     Notice {
         error: bool,
         message: String,
+        /// Where the details are: the failed operation's log.
+        link: NoticeLink,
     },
     History(Vec<HistoryEntry>),
     Sources(Vec<SourceStatus>),
@@ -185,6 +211,12 @@ fn expand_env(path: &str) -> String {
     re.replace_all(path, |c: &regex::Captures| std::env::var(&c[1]).unwrap_or_else(|_| c[0].to_string())).into_owned()
 }
 
+/// A WinGet update of an app installed for all users: its installer asks
+/// for administrator rights.
+fn machine_winget(app: &ResolvedApp) -> bool {
+    matches!(app.target, UpdateTarget::WinGet { .. }) && app.package.fingerprint.starts_with("arp:machine")
+}
+
 /// Loads the GitHub token from Windows Credential Manager. A token still in
 /// settings.toml (App Manager 0.2 kept it there) is moved to it.
 fn load_token(paths: &AppPaths, mut settings: Settings) -> Settings {
@@ -294,7 +326,12 @@ impl Engine {
     }
 
     fn notice(&self, error: bool, message: impl Into<String>) {
-        self.emit(Event::Notice { error, message: message.into() });
+        self.emit(Event::Notice { error, message: message.into(), link: NoticeLink::None });
+    }
+
+    /// An error notice for a failed operation, with a link to its log.
+    fn failure(&self, message: impl Into<String>, op: u64) {
+        self.emit(Event::Notice { error: true, message: message.into(), link: NoticeLink::Log(op) });
     }
 
     fn db(&self) -> std::sync::MutexGuard<'_, Db> {
@@ -827,7 +864,7 @@ impl Engine {
     ) -> UpdateReport {
         let mut report = UpdateReport::default();
         let mut done: Vec<(ResolvedApp, String)> = Vec::new();
-        let mut failed: Vec<(String, String)> = Vec::new();
+        let mut failed: Vec<(String, String, u64)> = Vec::new();
         let mut to_reopen: Vec<std::path::PathBuf> = Vec::new();
         // Apps the user cancelled while they waited are skipped.
         let mut apps: Vec<ResolvedApp> = Vec::new();
@@ -853,17 +890,24 @@ impl Engine {
 
         // Scoop and Chocolatey get all their apps in one call (Chocolatey then
         // asks for administrator rights once); WinGet and GitHub go one by one.
+        // WinGet apps installed for all users each show an administrator
+        // prompt, so two or more of them run together, with one prompt.
+        let elevate_winget =
+            cfg!(windows) && !crate::process::is_elevated() && apps.iter().filter(|a| machine_winget(a)).count() >= 2;
         let mut batches: Vec<(SourceKind, Vec<ResolvedApp>)> = Vec::new();
         let mut single = Vec::new();
         for app in apps {
-            match &app.target {
-                UpdateTarget::Other { kind, .. } if self.manager(*kind).is_some() => {
-                    match batches.iter_mut().find(|(k, _)| k == kind) {
-                        Some((_, list)) => list.push(app),
-                        None => batches.push((*kind, vec![app])),
-                    }
+            let kind = match &app.target {
+                UpdateTarget::Other { kind, .. } if self.manager(*kind).is_some() => *kind,
+                UpdateTarget::WinGet { .. } if elevate_winget && machine_winget(&app) => SourceKind::WinGet,
+                _ => {
+                    single.push(app);
+                    continue;
                 }
-                _ => single.push(app),
+            };
+            match batches.iter_mut().find(|(k, _)| *k == kind) {
+                Some((_, list)) => list.push(app),
+                None => batches.push((kind, vec![app])),
             }
         }
         for (kind, apps) in batches {
@@ -898,8 +942,27 @@ impl Engine {
                     sink(p.clone());
                 }
             });
-            let Some(manager) = self.manager(kind) else { continue };
-            let results = manager.update_many(&ids, progress).await;
+            let results = if kind == SourceKind::WinGet {
+                let per_id: Vec<ProgressFn> = ids
+                    .iter()
+                    .map(|id| {
+                        let sinks: Vec<ProgressFn> = ready
+                            .iter()
+                            .filter(|a| a.target.id().eq_ignore_ascii_case(id))
+                            .map(|a| self.progress_fn(Some(a.package.fingerprint.clone())))
+                            .collect();
+                        Arc::new(move |p: Progress| {
+                            for sink in &sinks {
+                                sink(p.clone());
+                            }
+                        }) as ProgressFn
+                    })
+                    .collect();
+                self.winget.update_elevated(&ids, &per_id).await
+            } else {
+                let Some(manager) = self.manager(kind) else { continue };
+                manager.update_many(&ids, progress).await
+            };
             for app in ready {
                 let id = app.target.id();
                 match ids.iter().position(|i| i.eq_ignore_ascii_case(&id)).and_then(|i| results.get(i)) {
@@ -1040,18 +1103,26 @@ impl Engine {
         if !pending.is_empty() {
             parts.push(format!("Restart {} to finish the update.", pending.join(", ")));
         }
-        if !failed.is_empty() {
-            let list: Vec<String> = failed.iter().map(|(name, message)| format!("{name}: {message}")).collect();
-            parts.push(format!("{} update(s) failed — {}", failed.len(), list.join("; ")));
-        }
+        let link = match failed.as_slice() {
+            [] => NoticeLink::None,
+            [(name, message, op)] => {
+                parts.push(format!("{name} could not be updated: {}", brief(message)));
+                NoticeLink::Log(*op)
+            }
+            many => {
+                let names: Vec<&str> = many.iter().map(|(name, _, _)| name.as_str()).collect();
+                parts.push(format!("{} updates failed: {}.", many.len(), names.join(", ")));
+                NoticeLink::Operations
+            }
+        };
         if !reopen_errors.is_empty() {
             parts.push(format!("Could not start again: {}.", reopen_errors.join("; ")));
         }
         if !parts.is_empty() {
-            self.notice(!failed.is_empty(), parts.join(" "));
+            self.emit(Event::Notice { error: !failed.is_empty(), message: parts.join(" "), link });
         }
         report.pending = pending;
-        report.failed = failed.into_iter().map(|(name, _)| name).collect();
+        report.failed = failed.into_iter().map(|(name, _, _)| name).collect();
         report
     }
 
@@ -1084,11 +1155,11 @@ impl Engine {
         op: u64,
         action: &str,
         message: &str,
-        failed: &mut Vec<(String, String)>,
+        failed: &mut Vec<(String, String, u64)>,
     ) {
         self.ops.finish(op, Err(&anyhow::anyhow!("{message}")));
         self.add_history(app, action, &app.available_version.clone().unwrap_or_default(), false, message);
-        failed.push((app.name.clone(), message.to_string()));
+        failed.push((app.name.clone(), message.to_string(), op));
     }
 
     fn add_history(&self, app: &ResolvedApp, action: &str, to: &str, success: bool, message: &str) {
@@ -1255,7 +1326,7 @@ impl Engine {
         if success {
             self.notice(false, format!("{} was uninstalled.", app.name));
         } else {
-            self.notice(true, format!("Uninstalling {} failed: {message}", app.name));
+            self.failure(format!("Uninstalling {} failed: {}", app.name, brief(&message)), op);
         }
         self.refresh_locked().await;
     }
@@ -1307,7 +1378,7 @@ impl Engine {
         self.emit_history();
         match &result {
             Ok(()) => self.notice(false, format!("{name} was installed.")),
-            Err(e) => self.notice(true, format!("Installing {name} failed: {e:#}")),
+            Err(e) => self.failure(format!("Installing {name} failed: {}", brief(&format!("{e:#}"))), op),
         }
         self.refresh_locked().await;
     }
@@ -1549,6 +1620,18 @@ mod tests {
 
         crate::credential::write(&target, "").unwrap();
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn brief_error_messages() {
+        assert_eq!(
+            brief("\n  WinGet upgrade failed (exit code 1)\nlong output…"),
+            "WinGet upgrade failed (exit code 1)"
+        );
+        let long = format!("The installer failed: {}", "word ".repeat(60));
+        let short = brief(&long);
+        assert!(short.ends_with('…') && short.chars().count() <= 161, "{short}");
+        assert!(short.trim_end_matches('…').ends_with(" word"), "cut between words: {short}");
     }
 
     #[test]

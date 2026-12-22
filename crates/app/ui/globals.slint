@@ -107,6 +107,12 @@ export global AppState {
     in-out property <int> view-mode: 3;
     in-out property <int> sort-index: 0;
     in-out property <bool> show-hidden: false;
+    /// The app the keyboard acts on, by its index in `apps`; -1: none.
+    in-out property <int> selected: -1;
+    /// Apps per row in the grid views, for the arrow keys.
+    in-out property <int> grid-cols: 1;
+    /// Bumped to open the selected app's menu next to it.
+    in-out property <int> menu-request;
     in property <[string]> sort-options: ["Updates first", "Name", "Publisher", "Source"];
     // Counts for the sidebar
     in property <int> count-installed;
@@ -127,6 +133,10 @@ export global AppState {
     in property <float> status-progress: -1;
     in property <string> notice;
     in property <bool> notice-error;
+    /// "Show log" or "Show operations"; empty: no link.
+    in property <string> notice-link;
+    /// The operation whose log the link shows; -1: the Operations list.
+    in property <int> notice-op: -1;
     // Menu target
     in-out property <AppItem> menu-app;
 
@@ -136,6 +146,7 @@ export global AppState {
     callback update(id: string);
     callback skip-version(id: string);
     callback set-ignored(id: string, ignored: bool);
+    callback set-hidden(id: string, hidden: bool);
     callback set-auto(id: string, auto: bool);
     callback edit(id: string);
     callback add-github-app();

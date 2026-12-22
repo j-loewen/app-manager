@@ -201,14 +201,32 @@ pub async fn run_elevated(
     args: &[String],
     log: &std::path::Path,
     timeout: Duration,
-    mut on_line: impl FnMut(&str) + Send,
+    on_line: impl FnMut(&str) + Send,
 ) -> anyhow::Result<CmdOutput> {
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     if is_elevated() || !cfg!(windows) {
         return run_streaming(program, &arg_refs, timeout, on_line).await;
     }
+    run_elevated_script(&call(program, args), log, timeout, on_line).await
+}
+
+/// Runs a PowerShell script with administrator rights: one UAC prompt for
+/// everything it does. Its output goes to `log` and to `on_line`, as with
+/// [`run_elevated`]; the exit code is the script's `$LASTEXITCODE`.
+pub async fn run_elevated_script(
+    script: &str,
+    log: &std::path::Path,
+    timeout: Duration,
+    mut on_line: impl FnMut(&str) + Send,
+) -> anyhow::Result<CmdOutput> {
+    if is_elevated() {
+        let encoded = encode_command(script);
+        let args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", &encoded];
+        return run_streaming("powershell.exe", &args, timeout, on_line).await;
+    }
+    anyhow::ensure!(cfg!(windows), "administrator rights are only requested on Windows");
     let _ = std::fs::remove_file(log);
-    let inner = logged_script(program, args, log);
+    let inner = logged_script(script, log);
     let outer = format!(
         "$ErrorActionPreference='Stop'; $p = Start-Process -FilePath powershell.exe -Verb RunAs -WindowStyle Hidden \
          -Wait -PassThru -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand','{}'; \
@@ -243,12 +261,17 @@ pub async fn run_elevated(
     Ok(CmdOutput { code: out.code, stdout, stderr: String::new() })
 }
 
-/// The PowerShell script the elevated process runs: the program with its
-/// output written to `log`, exiting with the program's exit code.
-fn logged_script(program: &str, args: &[String], log: &std::path::Path) -> String {
-    let call = std::iter::once(ps_quote(program)).chain(args.iter().map(|a| ps_quote(a))).collect::<Vec<_>>().join(" ");
+/// A PowerShell call of `program` with `args`.
+fn call(program: &str, args: &[String]) -> String {
+    let words = std::iter::once(ps_quote(program)).chain(args.iter().map(|a| ps_quote(a))).collect::<Vec<_>>();
+    format!("& {}", words.join(" "))
+}
+
+/// The PowerShell script the elevated process runs: `script` with its
+/// output written to `log`, exiting with its last exit code.
+fn logged_script(script: &str, log: &std::path::Path) -> String {
     format!(
-        "& {call} 2>&1 | Out-File -LiteralPath {} -Encoding utf8 -Width 400; exit $LASTEXITCODE",
+        "& {{ {script} }} 2>&1 | Out-File -LiteralPath {} -Encoding utf8 -Width 400; exit $LASTEXITCODE",
         ps_quote(&log.display().to_string())
     )
 }
@@ -339,7 +362,7 @@ mod tests {
         let log = std::env::temp_dir().join(format!("am-logged-{}.log", std::process::id()));
         let _ = std::fs::remove_file(&log);
         let args = ["/c", "echo it's here& echo second line& exit 3"].map(String::from);
-        let script = encode_command(&logged_script("cmd.exe", &args, &log));
+        let script = encode_command(&logged_script(&call("cmd.exe", &args), &log));
         let ps = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", &script];
         let out = run("powershell.exe", &ps, Duration::from_secs(60)).await.unwrap();
         assert_eq!(out.code, Some(3), "exit code is passed through: {out:?}");

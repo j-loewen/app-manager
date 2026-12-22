@@ -131,6 +131,11 @@ fn item(u: &Ui, app: &ResolvedApp) -> AppItem {
     to_item(app, u.busy.get(fp), u.icons.get(fp))
 }
 
+/// "1 app", "3 apps".
+pub(crate) fn apps(n: usize) -> String {
+    if n == 1 { "1 app".to_string() } else { format!("{n} apps") }
+}
+
 /// Recomputes the visible list and the sidebar counts.
 fn rebuild(ui: &MainWindow) {
     let state = ui.global::<AppState>();
@@ -141,8 +146,21 @@ fn rebuild(ui: &MainWindow) {
     with_ui(|u| {
         let idx = view::select(&u.apps, page, &search, sort, show_hidden);
         let items: Vec<AppItem> = idx.iter().map(|&i| item(u, &u.apps[i])).collect();
+        // The keyboard selection stays on its app, wherever the app moved.
+        // When the app left the list (hidden), its neighbour takes its place.
+        let old = usize::try_from(state.get_selected()).ok();
+        let selected = old.and_then(|i| u.shown.get(i).cloned());
         u.shown = idx.iter().map(|&i| u.apps[i].package.fingerprint.clone()).collect();
         u.model.set_vec(items);
+        let index = match selected {
+            Some(fp) => u
+                .shown
+                .iter()
+                .position(|s| *s == fp)
+                .or(old.filter(|_| !u.shown.is_empty()).map(|i| i.min(u.shown.len() - 1))),
+            None => None,
+        };
+        state.set_selected(index.map_or(-1, |i| i as i32));
         let c = view::counts(&u.apps);
         state.set_count_installed(c.installed as i32);
         state.set_count_updates(c.updates as i32);
@@ -194,9 +212,22 @@ fn update_status(ui: &MainWindow) {
 }
 
 fn show_notice(ui: &MainWindow, message: &str, error: bool) {
+    show_notice_with(ui, message, error, am_sources::NoticeLink::None);
+}
+
+/// A notice with a link to the details (an operation's log, or the list).
+fn show_notice_with(ui: &MainWindow, message: &str, error: bool, link: am_sources::NoticeLink) {
+    use am_sources::NoticeLink;
     let state = ui.global::<AppState>();
     state.set_notice(message.into());
     state.set_notice_error(error);
+    let (text, op) = match link {
+        NoticeLink::None => ("", -1),
+        NoticeLink::Log(op) => ("Show log", op as i32),
+        NoticeLink::Operations => ("Show operations", -1),
+    };
+    state.set_notice_link(text.into());
+    state.set_notice_op(op);
     let weak = ui.as_weak();
     let timeout = if error { Duration::from_secs(20) } else { Duration::from_secs(6) };
     with_ui(|u| {
@@ -234,7 +265,7 @@ fn handle_event(ui: &MainWindow, event: Event) {
             with_ui(|u| u.global = None);
             update_status(ui);
         }
-        Event::Notice { error, message } => show_notice(ui, &message, error),
+        Event::Notice { error, message, link } => show_notice_with(ui, &message, error, link),
         Event::History(entries) => {
             let items: Vec<HistoryItem> = entries
                 .iter()
@@ -850,6 +881,24 @@ fn wire_app_state(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Ha
             eng.modify_override(id, |o| o.policy = if ignored { UpdatePolicy::Ignore } else { UpdatePolicy::Inherit })
                 .await
         });
+    });
+
+    let (eng, h, weak) = (engine.clone(), rt.clone(), ui.as_weak());
+    state.on_set_hidden(move |id, hidden| {
+        let eng = eng.clone();
+        let name =
+            with_ui(|u| u.apps.iter().find(|a| a.package.fingerprint == id.as_str()).map(|a| a.package.name.clone()))
+                .unwrap_or_default();
+        if let Some(ui) = weak.upgrade() {
+            let message = if hidden {
+                format!("{name} is hidden. It is listed under Ignored & hidden.")
+            } else {
+                format!("{name} is shown again.")
+            };
+            show_notice(&ui, &message, false);
+        }
+        let id = id.to_string();
+        h.spawn(async move { eng.modify_override(id, |o| o.hidden = hidden).await });
     });
 
     let (eng, h) = (engine.clone(), rt.clone());
