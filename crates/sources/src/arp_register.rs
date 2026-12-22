@@ -40,19 +40,6 @@ pub fn uninstall_command(app_manager: &Path, fingerprint: &str) -> String {
     format!("\"{}\" --uninstall {fingerprint}", app_manager.display())
 }
 
-/// The path of App Manager to put in uninstall commands. An MSIX copy runs
-/// from a versioned WindowsApps folder that changes with every update, so
-/// it is called through its stable app execution alias instead.
-pub fn app_manager_path() -> std::io::Result<std::path::PathBuf> {
-    let exe = std::env::current_exe()?;
-    if exe.to_string_lossy().to_lowercase().contains("\\windowsapps\\")
-        && let Some(local) = std::env::var_os("LOCALAPPDATA")
-    {
-        return Ok(Path::new(&local).join(r"Microsoft\WindowsApps\app-manager.exe"));
-    }
-    Ok(exe)
-}
-
 #[cfg(windows)]
 const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
 
@@ -73,7 +60,7 @@ pub fn register(fingerprint: &str, reg: &Registration) -> anyhow::Result<()> {
     if !reg.url.is_empty() {
         k.set_value("URLInfoAbout", &reg.url)?;
     }
-    let command = uninstall_command(&app_manager_path()?, fingerprint);
+    let command = uninstall_command(&std::env::current_exe()?, fingerprint);
     k.set_value("UninstallString", &command)?;
     k.set_value("QuietUninstallString", &command)?;
     k.set_value("NoModify", &1u32)?;

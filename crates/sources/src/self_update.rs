@@ -1,10 +1,9 @@
 //! Updates of App Manager itself, from the releases of its GitHub repo.
 //!
 //! How it updates depends on how it was installed ([`Channel`]): the
-//! installer runs the new setup silently, the portable ZIP swaps its files
-//! (the running exe is renamed to `.old`, which Windows allows), and the
-//! MSIX opens the new package in App Installer. Every download is checked
-//! against the release's `SHA256SUMS`.
+//! MSI installs the new MSI over itself, and the portable ZIP swaps its files
+//! (the running exe is renamed to `.old`, which Windows allows). Every
+//! download is checked against the release's `SHA256SUMS`.
 
 use crate::github::{Asset, GithubClient, Release, pick_release};
 use crate::install;
@@ -18,41 +17,33 @@ pub const REPO: &str = "app-manager";
 /// How this copy of App Manager was installed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channel {
-    /// The setup.exe installer; `all_users` installs need administrator
-    /// approval to update.
-    Installer {
-        all_users: bool,
-    },
+    /// The MSI, which installs for the current user.
+    Msi,
     /// The ZIP, unpacked into a folder App Manager can write to.
     Portable,
     /// The portable ZIP in a folder App Manager cannot write to.
     ReadOnly,
-    Msix,
     /// Built from source (`target\debug` or `target\release`), or a platform
     /// without release packages yet.
     Source,
 }
 
 impl Channel {
-    /// Works out the channel from the exe's location.
-    pub fn detect(exe: &Path) -> Channel {
+    /// Works out the channel from the exe's location. `msi_dir` is the folder
+    /// the MSI installed to ([`msi_dir`]).
+    pub fn detect(exe: &Path, msi_dir: Option<&Path>) -> Channel {
         if !cfg!(windows) {
             return Channel::Source;
         }
         let Some(dir) = exe.parent() else { return Channel::Source };
-        let names: Vec<String> = exe.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect();
-        if names.iter().any(|n| n == "windowsapps") {
-            return Channel::Msix;
-        }
         let built = dir.file_name().is_some_and(|n| n == "debug" || n == "release")
             && dir.parent().and_then(Path::file_name).is_some_and(|n| n == "target");
         if built {
             return Channel::Source;
         }
-        let writable = crate::pip::writable(dir);
-        if dir.join("unins000.exe").is_file() {
-            Channel::Installer { all_users: !writable }
-        } else if writable {
+        if msi_dir.is_some_and(|m| same_folder(m, dir)) {
+            Channel::Msi
+        } else if crate::pip::writable(dir) {
             Channel::Portable
         } else {
             Channel::ReadOnly
@@ -60,12 +51,11 @@ impl Channel {
     }
 
     /// The release file this channel installs from, e.g.
-    /// `app-manager-0.2.0-setup.exe`.
+    /// `app-manager-0.4.0-x64.msi`.
     pub fn asset_suffix(self) -> Option<&'static str> {
         match self {
-            Channel::Installer { .. } => Some("-setup.exe"),
+            Channel::Msi => Some("-x64.msi"),
             Channel::Portable => Some("-windows-x64.zip"),
-            Channel::Msix => Some("-x64.msix"),
             Channel::ReadOnly | Channel::Source => None,
         }
     }
@@ -73,16 +63,10 @@ impl Channel {
     /// What updating does, for the confirmation dialog.
     pub fn describe(self, dir: &Path) -> String {
         match self {
-            Channel::Installer { all_users: false } => {
-                "The new installer runs in the background and App Manager starts again.".into()
-            }
-            Channel::Installer { all_users: true } => "The new installer runs in the background (it asks for \
-                 administrator approval, as App Manager is installed for all users) and App Manager starts again."
-                .into(),
+            Channel::Msi => "Windows installs the new version and App Manager starts again.".into(),
             Channel::Portable => {
                 format!("The new version replaces the files in {} and App Manager starts again.", dir.display())
             }
-            Channel::Msix => "App Installer opens to install the new version.".into(),
             Channel::ReadOnly => format!(
                 "App Manager cannot write to {}. Download the new version from the release page.",
                 dir.display()
@@ -90,6 +74,27 @@ impl Channel {
             Channel::Source => "This copy was built from source: update it with git pull and cargo build.".into(),
         }
     }
+}
+
+/// The folder the MSI installed App Manager to, from the registry value it
+/// writes (packaging/windows/app-manager.wxs).
+#[cfg(windows)]
+pub fn msi_dir() -> Option<PathBuf> {
+    let key = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).open_subkey(r"Software\AppManager").ok()?;
+    let dir: String = key.get_value("InstallDir").ok()?;
+    (!dir.trim().is_empty()).then(|| PathBuf::from(dir))
+}
+
+#[cfg(not(windows))]
+pub fn msi_dir() -> Option<PathBuf> {
+    None
+}
+
+/// Windows paths ignore case, and the MSI writes its folder with a `\` at
+/// the end.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let plain = |p: &Path| p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    plain(a) == plain(b)
 }
 
 /// A newer release this copy can update to.
@@ -144,16 +149,10 @@ pub async fn download(
     Ok(file)
 }
 
-/// The arguments for a silent run of the new installer. `/RELAUNCH=1` makes
-/// it start App Manager again when it is done.
-pub fn installer_args(all_users: bool) -> Vec<&'static str> {
-    vec![
-        "/VERYSILENT",
-        "/SUPPRESSMSGBOXES",
-        "/NORESTART",
-        "/RELAUNCH=1",
-        if all_users { "/ALLUSERS" } else { "/CURRENTUSER" },
-    ]
+/// The `msiexec` arguments that install the new MSI over this copy, showing
+/// only its progress. `RELAUNCH=1` makes it start App Manager again.
+pub fn installer_args(file: &Path) -> Vec<String> {
+    vec!["/i".into(), file.display().to_string(), "/passive".into(), "/norestart".into(), "RELAUNCH=1".into()]
 }
 
 fn old_exe(exe: &Path) -> PathBuf {
@@ -236,9 +235,8 @@ mod tests {
 
     fn assets(version: &str) -> Vec<String> {
         [
-            format!("app-manager-{version}-setup.exe"),
             format!("app-manager-{version}-windows-x64.zip"),
-            format!("app-manager-{version}-x64.msix"),
+            format!("app-manager-{version}-x64.msi"),
             "SHA256SUMS".to_string(),
         ]
         .to_vec()
@@ -249,14 +247,12 @@ mod tests {
         let names = assets("0.2.0");
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let releases = [release("v0.2.0", false, &names), release("v0.1.0", false, &[])];
-        let found = newer_release(&releases, "0.1.0", Channel::Installer { all_users: false }).unwrap();
+        let found = newer_release(&releases, "0.1.0", Channel::Msi).unwrap();
         assert_eq!(found.version, "0.2.0");
-        assert_eq!(found.asset.unwrap().name, "app-manager-0.2.0-setup.exe");
+        assert_eq!(found.asset.unwrap().name, "app-manager-0.2.0-x64.msi");
         assert_eq!(found.checksums.unwrap().name, "SHA256SUMS");
         let zip = newer_release(&releases, "0.1.0", Channel::Portable).unwrap();
         assert_eq!(zip.asset.unwrap().name, "app-manager-0.2.0-windows-x64.zip");
-        let msix = newer_release(&releases, "0.1.0", Channel::Msix).unwrap();
-        assert_eq!(msix.asset.unwrap().name, "app-manager-0.2.0-x64.msix");
         // Built from source: told about it, nothing to install.
         assert_eq!(newer_release(&releases, "0.1.0", Channel::Source).unwrap().asset, None);
         // Up to date, or ahead.
@@ -276,9 +272,11 @@ mod tests {
 
     #[test]
     fn installer_arguments() {
-        assert!(installer_args(false).contains(&"/CURRENTUSER"));
-        assert!(installer_args(true).contains(&"/ALLUSERS"));
-        assert!(installer_args(true).contains(&"/RELAUNCH=1"));
+        let file = Path::new(r"C:\Users\Jo Doe\app-manager-0.4.0-x64.msi");
+        assert_eq!(
+            installer_args(file),
+            ["/i", r"C:\Users\Jo Doe\app-manager-0.4.0-x64.msi", "/passive", "/norestart", "RELAUNCH=1"]
+        );
     }
 
     #[cfg(windows)]
@@ -291,13 +289,12 @@ mod tests {
         for dir in [&built, &installed, &portable] {
             std::fs::create_dir_all(dir).unwrap();
         }
-        std::fs::write(installed.join("unins000.exe"), b"").unwrap();
         let exe = |dir: &Path| dir.join("app-manager.exe");
-        assert_eq!(Channel::detect(&exe(&built)), Channel::Source);
-        assert_eq!(Channel::detect(&exe(&installed)), Channel::Installer { all_users: false });
-        assert_eq!(Channel::detect(&exe(&portable)), Channel::Portable);
-        let msix = Path::new(r"C:\Program Files\WindowsApps\j-loewen.AppManager_0.1.0.0_x64__abc\app-manager.exe");
-        assert_eq!(Channel::detect(msix), Channel::Msix);
+        assert_eq!(Channel::detect(&exe(&built), None), Channel::Source);
+        let marker = PathBuf::from(format!("{}\\", installed.display()).to_uppercase());
+        assert_eq!(Channel::detect(&exe(&installed), Some(&marker)), Channel::Msi);
+        assert_eq!(Channel::detect(&exe(&portable), Some(&marker)), Channel::Portable, "a ZIP next to the MSI");
+        assert_eq!(Channel::detect(&exe(&portable), None), Channel::Portable);
         std::fs::remove_dir_all(&base).unwrap();
     }
 

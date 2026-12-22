@@ -3,14 +3,10 @@ name: Release
 # Pushing a tag such as v0.2.0 builds the Windows packages and publishes them
 # as a GitHub release:
 #   app-manager-<version>-windows-x64.zip   portable
-#   app-manager-<version>-setup.exe         installer
-#   app-manager-<version>-x64.msix          MSIX, signed with the self-signed certificate
-#   app-manager.cer                         that certificate, to trust once before installing the MSIX
+#   app-manager-<version>-x64.msi           installer
 #   SHA256SUMS
 # Tags with a suffix (v0.2.0-rc.1) become prereleases. Running the workflow by
 # hand, or a pull request that changes packaging, only builds (a dry run).
-#
-# Secrets: MSIX_CERT_PFX_BASE64 (the .pfx, base64) and MSIX_CERT_PASSWORD.
 on:
   push:
     tags: ['v*']
@@ -63,28 +59,17 @@ jobs:
       - name: Release build
         run: cargo build --release --locked -p app-manager
 
-      - name: Install Inno Setup
+      # Pinned: WiX 6 and later come with maintenance-fee terms.
+      - name: Install WiX
         run: |
-          $iscc = @(Get-Item "${env:ProgramFiles(x86)}\Inno Setup *\ISCC.exe", "$env:ProgramFiles\Inno Setup *\ISCC.exe" -ErrorAction SilentlyContinue)
-          if ($iscc) { Write-Output "Found $($iscc[0].FullName)" }
-          else { choco install innosetup -y --no-progress; if ($LASTEXITCODE) { exit $LASTEXITCODE } }
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add -g WixToolset.UI.wixext/5.0.2
+          wix extension add -g WixToolset.Util.wixext/5.0.2
 
       - name: Package
-        env:
-          MSIX_CERT_PFX_BASE64: ${{ secrets.MSIX_CERT_PFX_BASE64 }}
-          MSIX_CERT_PASSWORD: ${{ secrets.MSIX_CERT_PASSWORD }}
-        run: |
-          $sign = @{}
-          if ($env:MSIX_CERT_PFX_BASE64) {
-            $pfx = Join-Path $env:RUNNER_TEMP 'msix-cert.pfx'
-            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:MSIX_CERT_PFX_BASE64))
-            $sign.CertPfx = $pfx
-          } elseif ($env:GITHUB_REF_TYPE -eq 'tag') {
-            Write-Output '::error::Secret MSIX_CERT_PFX_BASE64 is missing; a release needs a signed MSIX'
-            exit 1
-          }
-          try { ./packaging/windows/package.ps1 -Version '${{ steps.version.outputs.version }}' @sign }
-          finally { if ($sign.CertPfx) { Remove-Item $sign.CertPfx -Force } }
+        run: ./packaging/windows/package.ps1 -Version '${{ steps.version.outputs.version }}'
 
       - name: Upload packages (dry run)
         if: github.ref_type != 'tag'

@@ -1,6 +1,6 @@
 //! Renders `crates/app/ui/app-icon.svg` into:
-//! - `crates/app/app-icon.ico` (exe icon and installer icon)
-//! - `packaging/windows/Assets/*.png` (MSIX logos)
+//! - `crates/app/app-icon.ico` (exe, installer and shortcut icon)
+//! - `crates/app/toast-icon.png` (notifications)
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,25 +24,10 @@ fn main() {
     dir.write(fs::File::create(&ico_path).expect("create app-icon.ico")).expect("write app-icon.ico");
     println!("wrote {}", ico_path.display());
 
-    // MSIX logos. Plain names are the scale-100 defaults; resources.pri
-    // (built by package.ps1) picks the sized variants.
-    let assets = root.join("packaging/windows/Assets");
-    fs::create_dir_all(&assets).expect("create Assets");
-    let mut logos = vec![
-        ("Square44x44Logo.png".to_string(), 44),
-        ("Square150x150Logo.png".to_string(), 150),
-        ("Square150x150Logo.scale-200.png".to_string(), 300),
-        ("StoreLogo.png".to_string(), 50),
-        ("StoreLogo.scale-200.png".to_string(), 100),
-    ];
-    for size in [16, 24, 32, 48, 256] {
-        logos.push((format!("Square44x44Logo.targetsize-{size}.png"), size));
-        logos.push((format!("Square44x44Logo.targetsize-{size}_altform-unplated.png"), size));
-    }
-    for (name, size) in logos {
-        save_png(&render(&tree, size), &assets.join(name));
-    }
-    println!("wrote {}", assets.display());
+    // The icon of notifications.
+    let toast = root.join("crates/app/toast-icon.png");
+    save_png(&render(&tree, 256), &toast);
+    println!("wrote {}", toast.display());
 }
 
 fn render(tree: &usvg::Tree, size: u32) -> tiny_skia::Pixmap {

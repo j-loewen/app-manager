@@ -196,7 +196,7 @@ Icons are extracted once at 64 px and cached as PNG files in `%LOCALAPPDATA%\App
 ## Tray and background (Windows)
 
 - Closing the window hides App Manager to the tray, so scheduled checks and automatic updates go on. The tray menu has Open, Check for updates, Update all and Quit; a left click opens the window. "Close button" in Settings turns this off.
-- "Start with Windows" in Settings starts App Manager in the tray when you sign in (`app-manager.exe --background`, in the `HKCU\…\Run` key; the MSIX starts through its `app-manager.exe` execution alias). The first check runs 90 seconds after sign-in.
+- "Start with Windows" in Settings starts App Manager in the tray when you sign in (`app-manager.exe --background`, in the `HKCU\…\Run` key). The first check runs 90 seconds after sign-in.
 - While the window is hidden or minimized, a toast announces new updates (each version once) and the results of automatic updates. Clicking it opens the Updates page.
 - Only one App Manager runs per user: starting it again shows the running one. `app-manager.exe --quit` asks the running one to exit; the installer uses it before an upgrade and on uninstall.
 
@@ -206,32 +206,30 @@ App Manager looks for new versions of itself 20 seconds after it starts and then
 
 | Installed with | Update |
 |---|---|
-| Installer | The new `setup.exe` runs silently (`/RELAUNCH=1`) and starts App Manager again. Installs for all users ask for administrator approval. |
+| MSI | The new MSI installs over the old version, showing only its progress, and starts App Manager again (`msiexec /i … /passive RELAUNCH=1`). No administrator prompt. |
 | ZIP | The running `app-manager.exe` is renamed to `app-manager.exe.old`, the new files are copied in, and the new version starts; the `.old` file is deleted on its next start. Needs a folder App Manager can write to. |
-| MSIX | App Installer opens with the new package. |
 | Built from source | Only tells you about the new version. |
 
 **App Manager in its own list:** if you track App Manager as a GitHub app (`j-loewen/app-manager`), its entry shows the version that is running. Its **Update** button starts the self-update above, because an app cannot replace the folder it runs from. Update all and automatic updates leave it out.
 
 ## Status
 
-Phase 1 (shell, themes, views) and phase 2 (WinGet, registry, GitHub, overrides, manual and automatic updates, history) are implemented, and so is phase 3 (Scoop, Chocolatey, cargo, npm, pip). Phase 5 (tray, autostart, notifications, app icons, self-update) is implemented too. Linux sources are phase 4. Windows packages (ZIP, installer, MSIX) are built on every release.
+Phase 1 (shell, themes, views) and phase 2 (WinGet, registry, GitHub, overrides, manual and automatic updates, history) are implemented, and so is phase 3 (Scoop, Chocolatey, cargo, npm, pip). Phase 5 (tray, autostart, notifications, app icons, self-update) is implemented too. Linux sources are phase 4. Windows packages (MSI and ZIP) are built on every release.
 
 ## Install
 
-Each [release](https://github.com/j-loewen/app-manager/releases) has three Windows packages (x64, Windows 10 or later). All three use the same data folder, `%LOCALAPPDATA%\AppManager`, so you can switch between them without losing settings or corrections.
+Download **`app-manager-<version>-x64.msi`** from the [latest release](https://github.com/j-loewen/app-manager/releases/latest) and double-click it. It installs for your user, without an administrator prompt. For Windows 10 or later, x64.
+
+The MSI is not signed, so Windows may warn that the publisher is unknown. To go on, choose **More info → Run anyway**.
 
 | Package | How to install |
 |---|---|
-| `app-manager-<version>-setup.exe` | Run it. Installs for your user without an admin prompt; choose "all users" on the first page to install system-wide. Silent: `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`. |
+| `app-manager-<version>-x64.msi` | Double-click it. Installs into `%LOCALAPPDATA%\Programs\App Manager`. Silent: `msiexec /i <file> /qn`; another folder: add `INSTALLFOLDER="D:\Apps\App Manager"`. |
 | `app-manager-<version>-windows-x64.zip` | Portable: unzip anywhere and run `app-manager.exe`. |
-| `app-manager-<version>-x64.msix` | Signed with a self-signed certificate. Trust `app-manager.cer` from the same release once, then double-click the MSIX. |
 
-Trusting the certificate needs an admin PowerShell. Do it once; later releases are signed with the same certificate:
+Both use the same data folder, `%LOCALAPPDATA%\AppManager`, so you can switch between them without losing settings or corrections. Uninstalling keeps that folder.
 
-```powershell
-Import-Certificate -FilePath app-manager.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
-```
+**Coming from `setup.exe` (0.3.x or older):** those copies cannot update themselves to the MSI. Uninstall the old version in Windows Settings → Apps → Installed apps, then run the MSI. Your settings are kept. "Start with Windows" has to be turned on again.
 
 `SHA256SUMS` lists the checksums of all files.
 
@@ -244,7 +242,15 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-The MSIX is signed with the certificate in the repository secrets `MSIX_CERT_PFX_BASE64` (the `.pfx`, base64) and `MSIX_CERT_PASSWORD`. To package locally, build the release, then run `./packaging/windows/package.ps1` (needs Inno Setup and the Windows SDK; add `-CertPfx <file>` with `$env:MSIX_CERT_PASSWORD` to sign the MSIX). After changing `crates/app/ui/app-icon.svg`, regenerate the exe icon and the MSIX logos with `cargo run --manifest-path packaging/icons/Cargo.toml`.
+To package locally, build the release, then run `./packaging/windows/package.ps1`. The MSI ([app-manager.wxs](packaging/windows/app-manager.wxs)) needs WiX 5 and two extensions:
+
+```sh
+dotnet tool install --global wix --version 5.0.2
+wix extension add -g WixToolset.UI.wixext/5.0.2
+wix extension add -g WixToolset.Util.wixext/5.0.2
+```
+
+After changing `crates/app/ui/app-icon.svg`, regenerate the exe icon and the notification icon with `cargo run --manifest-path packaging/icons/Cargo.toml`.
 
 ## License
 

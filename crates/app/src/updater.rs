@@ -30,15 +30,13 @@ fn exe() -> PathBuf {
 }
 
 pub fn channel() -> Channel {
-    Channel::detect(&exe())
+    Channel::detect(&exe(), self_update::msi_dir().as_deref())
 }
 
 fn channel_name(channel: Channel) -> &'static str {
     match channel {
-        Channel::Installer { all_users: false } => "installed for this user",
-        Channel::Installer { all_users: true } => "installed for all users",
+        Channel::Msi => "installed with the MSI",
         Channel::Portable | Channel::ReadOnly => "portable",
-        Channel::Msix => "MSIX package",
         Channel::Source => "built from source",
     }
 }
@@ -210,11 +208,10 @@ fn install(weak: &slint::Weak<MainWindow>, engine: &Arc<Engine>, rt: &tokio::run
             let Some(ui) = weak.upgrade() else { return };
             ui.global::<SelfUpdateState>().set_busy(false);
             match result {
-                Ok(Next::Quit) => {
+                Ok(()) => {
                     set_status(&ui, "Installing… App Manager starts again in a moment.", false);
                     let _ = slint::quit_event_loop();
                 }
-                Ok(Next::Wait(message)) => set_status(&ui, &message, false),
                 Err(e) => {
                     let message = format!("The update failed: {e:#}");
                     set_status(&ui, &message, true);
@@ -225,19 +222,13 @@ fn install(weak: &slint::Weak<MainWindow>, engine: &Arc<Engine>, rt: &tokio::run
     });
 }
 
-enum Next {
-    /// The new version takes over: exit.
-    Quit,
-    /// Something else finishes the update (App Installer).
-    Wait(String),
-}
-
-async fn hand_over(file: &std::path::Path) -> anyhow::Result<Next> {
+/// Starts what installs the new version; this copy must exit then.
+async fn hand_over(file: &std::path::Path) -> anyhow::Result<()> {
     let pid = std::process::id().to_string();
     match channel() {
-        Channel::Installer { all_users } => {
-            std::process::Command::new(file).args(self_update::installer_args(all_users)).spawn()?;
-            Ok(Next::Quit)
+        Channel::Msi => {
+            std::process::Command::new("msiexec.exe").args(self_update::installer_args(file)).spawn()?;
+            Ok(())
         }
         Channel::Portable => {
             let (file, exe) = (file.to_path_buf(), exe());
@@ -245,11 +236,7 @@ async fn hand_over(file: &std::path::Path) -> anyhow::Result<Next> {
             tokio::task::spawn_blocking(move || self_update::apply_portable(&file, &swapped)).await??;
             // The new copy waits until this one has exited.
             std::process::Command::new(&exe).args(["--wait-for", &pid]).spawn()?;
-            Ok(Next::Quit)
-        }
-        Channel::Msix => {
-            open::that_detached(file)?;
-            Ok(Next::Wait("App Installer is open: confirm the update there.".into()))
+            Ok(())
         }
         Channel::ReadOnly | Channel::Source => anyhow::bail!("this copy of App Manager cannot update itself"),
     }

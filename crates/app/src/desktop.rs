@@ -16,31 +16,6 @@ pub enum TrayAction {
 /// Whether the tray, autostart and toasts work on this platform.
 pub const SUPPORTED: bool = cfg!(windows);
 
-// Only the Windows tray and autostart use it so far.
-#[cfg_attr(not(windows), allow(dead_code))]
-/// The package family name from an MSIX install folder,
-/// `…\WindowsApps\<Name>_<Version>_<Arch>_<ResourceId>_<PublisherId>\app.exe`.
-pub fn package_family(exe: &std::path::Path) -> Option<String> {
-    let mut parts = exe.components().map(|c| c.as_os_str().to_string_lossy().into_owned());
-    parts.find(|c| c.eq_ignore_ascii_case("WindowsApps"))?;
-    let full = parts.next()?;
-    let fields: Vec<&str> = full.split('_').collect();
-    (fields.len() == 5).then(|| format!("{}_{}", fields[0], fields[4]))
-}
-
-// Only the Windows tray and autostart use it so far.
-#[cfg_attr(not(windows), allow(dead_code))]
-/// The autostart command for this exe. An MSIX app is started through its
-/// execution alias, which gives it its package identity.
-pub fn autostart_command(exe: &std::path::Path, local_app_data: Option<&std::path::Path>) -> String {
-    match (package_family(exe), local_app_data) {
-        (Some(_), Some(local)) => {
-            format!("\"{}\" --background", local.join(r"Microsoft\WindowsApps\app-manager.exe").display())
-        }
-        _ => format!("\"{}\" --background", exe.display()),
-    }
-}
-
 #[cfg(windows)]
 pub use windows_impl::*;
 
@@ -54,9 +29,9 @@ mod windows_impl {
 
     const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     const RUN_VALUE: &str = "AppManager";
-    /// The AppUserModelID toasts of the ZIP and installer builds use.
+    /// The AppUserModelID of our toasts.
     const AUMID: &str = "j-loewen.AppManager";
-    const ICON_PNG: &[u8] = include_bytes!("../../../packaging/windows/Assets/Square44x44Logo.targetsize-256.png");
+    const ICON_PNG: &[u8] = include_bytes!("../toast-icon.png");
 
     pub struct Tray {
         icon: TrayIcon,
@@ -129,8 +104,7 @@ mod windows_impl {
         let key = run_key()?;
         if on {
             let exe = std::env::current_exe()?;
-            let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
-            key.set_value(RUN_VALUE, &super::autostart_command(&exe, local.as_deref()))?;
+            key.set_value(RUN_VALUE, &format!("\"{}\" --background", exe.display()))?;
         } else {
             match key.delete_value(RUN_VALUE) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
@@ -140,12 +114,9 @@ mod windows_impl {
         Ok(())
     }
 
-    /// The id toasts are sent with: the package's app for MSIX, otherwise our
-    /// own id, registered with a name and icon so Windows shows the toasts.
+    /// The id toasts are sent with, registered with a name and icon so Windows
+    /// shows them.
     fn toast_app_id(data_dir: &Path) -> String {
-        if let Some(family) = std::env::current_exe().ok().and_then(|e| super::package_family(&e)) {
-            return format!("{family}!AppManager");
-        }
         let icon = data_dir.join("app-icon.png");
         if std::fs::read(&icon).ok().as_deref() != Some(ICON_PNG) {
             let _ = std::fs::write(&icon, ICON_PNG);
@@ -252,30 +223,4 @@ mod other {
     }
 
     pub fn bring_to_front(_window: &slint::Window) {}
-}
-
-// Windows paths: they only split into components on Windows.
-#[cfg(all(test, windows))]
-mod tests {
-    use super::*;
-    use std::path::Path;
-
-    #[test]
-    fn msix_family_from_install_folder() {
-        let exe =
-            Path::new(r"C:\Program Files\WindowsApps\j-loewen.AppManager_0.2.0.0_x64__abcd1234efgh5\app-manager.exe");
-        assert_eq!(package_family(exe).as_deref(), Some("j-loewen.AppManager_abcd1234efgh5"));
-        assert_eq!(package_family(Path::new(r"C:\Tools\AppManager\app-manager.exe")), None);
-    }
-
-    #[test]
-    fn autostart_commands() {
-        let local = Path::new(r"C:\Users\me\AppData\Local");
-        let zip = Path::new(r"C:\Tools\AppManager\app-manager.exe");
-        assert_eq!(autostart_command(zip, Some(local)), format!("\"{}\" --background", zip.display()));
-        let msix =
-            Path::new(r"C:\Program Files\WindowsApps\j-loewen.AppManager_0.2.0.0_x64__abcd1234efgh5\app-manager.exe");
-        let alias = local.join(r"Microsoft\WindowsApps\app-manager.exe");
-        assert_eq!(autostart_command(msix, Some(local)), format!("\"{}\" --background", alias.display()));
-    }
 }
