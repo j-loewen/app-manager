@@ -60,6 +60,9 @@ pub struct Settings {
     pub cargo_enabled: bool,
     pub npm_enabled: bool,
     pub pip_enabled: bool,
+    /// GitHub as a source: apps linked to a repo, "Add GitHub app" and
+    /// GitHub on the Explore page. Off, the links are kept but not used.
+    pub github_enabled: bool,
     /// Show Microsoft Store / MSIX packages (many are part of Windows).
     pub show_msix: bool,
     pub sidebar_collapsed: bool,
@@ -91,6 +94,7 @@ impl Default for Settings {
             cargo_enabled: true,
             npm_enabled: true,
             pip_enabled: true,
+            github_enabled: true,
             show_msix: false,
             sidebar_collapsed: false,
             close_to_tray: true,

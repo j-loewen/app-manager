@@ -35,7 +35,12 @@ Data lives in `%LOCALAPPDATA%\AppManager\data` (database, logs) and `%APPDATA%\A
 - EXE installers with empty arguments are checked: Inno Setup, NSIS and WiX installers get their silent switches. Other installers run as they are and may show their own window.
 - Asset pattern: a glob such as `magpie-*-setup.exe`, or `re:` + regex. Left empty, the asset is picked by install type and CPU architecture.
 - Downloads are checked against `SHA256SUMS`, `checksums.txt` or `<asset>.sha256` when the release has one.
-- A GitHub token (Settings) raises the API limit from 60 to 5000 requests per hour.
+- A GitHub token (Settings) raises the API limit from 60 to 5000 requests per hour. It is optional: without one, your own GitHub apps are still added and updated.
+- **Settings → Sources → GitHub** turns GitHub off. Then:
+  - links to repos are kept, but the apps update through their other source (or not at all);
+  - apps added only from GitHub are hidden;
+  - "Add GitHub app", the GitHub sidebar entry, the token field and GitHub on Explore go away;
+  - GitHub apps in lists show "GitHub is off".
 
 ## Installing from GitHub
 
@@ -50,12 +55,12 @@ Data lives in `%LOCALAPPDATA%\AppManager\data` (database, logs) and `%APPDATA%\A
 
 ## Explore
 
-**Explore** in the sidebar finds Windows apps on GitHub, ranked by stars.
+**Explore**, at the top of the sidebar, finds Windows apps on GitHub, ranked by stars, and searches WinGet.
 
 - **Shelves:** "Popular" covers repos with the `windows` topic. "Recently released" and topic shelves (Productivity, Utilities, Developer tools, Customization, Tweaks, Privacy, Security, Audio, Video, Games) narrow it down.
 - **Search:** typing searches GitHub and WinGet at once. WinGet results get their own section and install through WinGet.
-- **With a GitHub token** (Settings), one GraphQL search also returns each repo's latest release. Repos without a download for this PC are left out.
-- **Without a token**, the REST search is used (10 searches a minute). Downloads are checked when you press Install, which opens the install dialog for the repo.
+- **Browsing GitHub needs a GitHub token** (Settings). One GraphQL search also returns each repo's latest release, and repos without a download for this PC are left out.
+- **Without a token**, Explore searches WinGet only. GitHub's search without a token can't tell which repos have a Windows download, so most of its results could not be installed.
 - **Spam filter:** results leave out repos younger than 90 days and repos whose name or description reads like a piracy lure (crack, keygen, activator, "free download"…). Fake "pro" versions of paid apps with bought stars are common in GitHub search.
 - Results are cached for 6 hours in `%LOCALAPPDATA%\AppManager\cache\explore`. If GitHub's limit is reached, the last result is shown together with the time the limit resets.
 - Apps that are already installed show **Installed**, or **Update** when an update is waiting.

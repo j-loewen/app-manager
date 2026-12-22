@@ -1,9 +1,9 @@
 //! Explore: finds Windows apps on GitHub, ranked by stars.
 //!
-//! With a token, one GraphQL search returns the repos with their latest
-//! release, so repos without a download for this PC are left out. Without a
-//! token the REST search is used (10 searches a minute); the download is
-//! then checked when the user installs. Results are cached for six hours.
+//! It needs a GitHub token: one GraphQL search returns the repos with their
+//! latest release, so repos without a download for this PC are left out.
+//! (GitHub's REST search without a token cannot check the downloads, so most
+//! of its results could not be installed.) Results are cached for six hours.
 
 use crate::asset_pick;
 use crate::github::{Asset, GithubClient, Release};
@@ -79,19 +79,14 @@ pub struct ExploreRepo {
     pub language: String,
     pub avatar_url: String,
     pub url: String,
-    /// The latest release's tag and date (`2026-12-06`), when known.
+    /// The latest release's tag and date (`2026-12-06`).
     pub release: String,
     pub released: String,
-    /// Whether the latest release has a download for this PC; `None` when
-    /// it was not checked (search without a token).
-    pub windows: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ExploreResult {
     pub repos: Vec<ExploreRepo>,
-    /// The releases were checked: every repo has a download for this PC.
-    pub checked: bool,
     /// When GitHub was asked (RFC 3339).
     pub fetched: String,
     /// Set when an older result is shown because GitHub could not answer.
@@ -100,17 +95,12 @@ pub struct ExploreResult {
 }
 
 /// The GitHub search query for a shelf or a typed search.
-pub fn search_query(category: &Category, text: &str, checked: bool, today: chrono::NaiveDate) -> String {
+pub fn search_query(category: &Category, text: &str, today: chrono::NaiveDate) -> String {
     let text = text.trim();
     let born = today - chrono::Duration::days(MIN_AGE_DAYS);
     if !text.is_empty() {
-        // With release checks the results are filtered to Windows downloads
-        // anyway; without, "windows" keeps libraries and dotfiles out.
-        return if checked {
-            format!("{text} stars:>5 archived:false created:<{born}")
-        } else {
-            format!("{text} windows stars:>10 archived:false created:<{born}")
-        };
+        // The results are filtered to Windows downloads afterwards.
+        return format!("{text} stars:>5 archived:false created:<{born}");
     }
     let mut q = match category.topic {
         Some(topic) => format!("topic:windows topic:{topic} stars:>{TOPIC_STARS} archived:false created:<{born}"),
@@ -130,13 +120,13 @@ pub fn is_lure(repo: &ExploreRepo) -> bool {
 }
 
 /// The sort the search asks for: stars for shelves, relevance for text.
-fn rest_sort(category: &Category, text: &str) -> Option<&'static str> {
+fn sort_order(category: &Category, text: &str) -> Option<&'static str> {
     if !text.trim().is_empty() {
         None
     } else if category.recent {
-        Some("updated")
+        Some("updated-desc")
     } else {
-        Some("stars")
+        Some("stars-desc")
     }
 }
 
@@ -152,55 +142,6 @@ pub fn fits_this_pc(assets: Vec<Asset>) -> bool {
         assets,
     };
     !asset_pick::candidates(&release).is_empty()
-}
-
-// --- REST ---------------------------------------------------------------
-
-#[derive(Deserialize)]
-struct RestPage {
-    #[serde(default)]
-    items: Vec<RestRepo>,
-}
-
-#[derive(Deserialize)]
-struct RestRepo {
-    full_name: String,
-    name: String,
-    owner: RestOwner,
-    #[serde(default)]
-    description: Option<String>,
-    #[serde(default)]
-    stargazers_count: u64,
-    #[serde(default)]
-    language: Option<String>,
-    #[serde(default)]
-    html_url: String,
-}
-
-#[derive(Deserialize)]
-struct RestOwner {
-    login: String,
-    #[serde(default)]
-    avatar_url: String,
-}
-
-pub fn parse_rest(json: &str) -> anyhow::Result<Vec<ExploreRepo>> {
-    let page: RestPage = serde_json::from_str(json).context("unexpected answer from GitHub search")?;
-    Ok(page
-        .items
-        .into_iter()
-        .map(|r| ExploreRepo {
-            repo: r.full_name,
-            name: r.name,
-            owner: r.owner.login,
-            description: r.description.unwrap_or_default(),
-            stars: r.stargazers_count,
-            language: r.language.unwrap_or_default(),
-            avatar_url: r.owner.avatar_url,
-            url: r.html_url,
-            ..Default::default()
-        })
-        .collect())
 }
 
 // --- GraphQL ------------------------------------------------------------
@@ -319,7 +260,6 @@ pub fn parse_graphql(json: &str) -> anyhow::Result<Vec<ExploreRepo>> {
                 url: r.url,
                 release: release.tag_name,
                 released: release.published_at.as_deref().and_then(|d| d.get(..10)).unwrap_or("").to_string(),
-                windows: Some(true),
             })
         })
         .collect())
@@ -334,18 +274,14 @@ pub fn recent_first(mut repos: Vec<ExploreRepo>, today: chrono::NaiveDate) -> Ve
 }
 
 /// A plain sentence for GitHub's rate limit answer.
-fn limit_message(reset: Option<i64>, token: bool) -> String {
+fn limit_message(reset: Option<i64>) -> String {
     let when = reset
         .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
         .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string());
-    let mut text = match when {
+    match when {
         Some(t) => format!("GitHub's search limit is used up until {t}."),
         None => "GitHub's search limit is used up for now.".to_string(),
-    };
-    if !token {
-        text.push_str(" A GitHub token in Settings raises it.");
     }
-    text
 }
 
 /// Searches GitHub, reusing a result of the last six hours.
@@ -356,11 +292,11 @@ pub async fn search(
     text: &str,
 ) -> anyhow::Result<ExploreResult> {
     let token = client.token();
-    let checked = !token.is_empty();
+    anyhow::ensure!(!token.is_empty(), "Browsing GitHub needs a GitHub token (Settings → Sources).");
     let today = chrono::Local::now().date_naive();
-    let query = search_query(category, text, checked, today);
-    let sort = rest_sort(category, text);
-    let file = cache_file(cache_dir, &query, checked, sort);
+    let query = search_query(category, text, today);
+    let sort = sort_order(category, text);
+    let file = cache_file(cache_dir, &query, sort);
     let cached: Option<ExploreResult> =
         tokio::fs::read_to_string(&file).await.ok().and_then(|t| serde_json::from_str(&t).ok());
     if let Some(c) = &cached
@@ -371,7 +307,7 @@ pub async fn search(
 
     match fetch(client, &query, sort, &token, category, today).await {
         Ok(repos) => {
-            let result = ExploreResult { repos, checked, fetched: chrono::Utc::now().to_rfc3339(), stale: None };
+            let result = ExploreResult { repos, fetched: chrono::Utc::now().to_rfc3339(), stale: None };
             if let Some(dir) = file.parent() {
                 let _ = tokio::fs::create_dir_all(dir).await;
             }
@@ -398,27 +334,15 @@ async fn fetch(
     category: &Category,
     today: chrono::NaiveDate,
 ) -> anyhow::Result<Vec<ExploreRepo>> {
-    let request = if token.is_empty() {
-        let mut params = vec![("q", query.to_string()), ("per_page", "40".to_string())];
-        if let Some(sort) = sort {
-            params.push(("sort", sort.to_string()));
-            params.push(("order", "desc".to_string()));
-        }
-        let url = reqwest::Url::parse_with_params("https://api.github.com/search/repositories", &params)?;
-        client.http().get(url)
-    } else {
-        let sorted = match sort {
-            Some("stars") => format!("{query} sort:stars-desc"),
-            Some("updated") => format!("{query} sort:updated-desc"),
-            _ => query.to_string(),
-        };
-        client
-            .http()
-            .post("https://api.github.com/graphql")
-            .bearer_auth(token)
-            .json(&serde_json::json!({ "query": GRAPHQL, "variables": { "q": sorted } }))
+    let sorted = match sort {
+        Some(sort) => format!("{query} sort:{sort}"),
+        None => query.to_string(),
     };
-    let resp = request
+    let resp = client
+        .http()
+        .post("https://api.github.com/graphql")
+        .bearer_auth(token)
+        .json(&serde_json::json!({ "query": GRAPHQL, "variables": { "q": sorted } }))
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
@@ -433,17 +357,17 @@ async fn fetch(
         && (header("x-ratelimit-remaining").as_deref() == Some("0") || header("retry-after").is_some())
     {
         let reset = header("x-ratelimit-reset").and_then(|v| v.parse().ok());
-        anyhow::bail!(limit_message(reset, !token.is_empty()));
+        anyhow::bail!(limit_message(reset));
     }
     anyhow::ensure!(status.is_success(), "GitHub search answered {status}.");
     let body = resp.text().await?;
-    let mut repos = if token.is_empty() { parse_rest(&body)? } else { parse_graphql(&body)? };
+    let mut repos = parse_graphql(&body)?;
     repos.retain(|r| !is_lure(r));
-    Ok(if category.recent && !token.is_empty() { recent_first(repos, today) } else { repos })
+    Ok(if category.recent { recent_first(repos, today) } else { repos })
 }
 
-fn cache_file(dir: &Path, query: &str, checked: bool, sort: Option<&str>) -> PathBuf {
-    let key = format!("{query}|{checked}|{}", sort.unwrap_or(""));
+fn cache_file(dir: &Path, query: &str, sort: Option<&str>) -> PathBuf {
+    let key = format!("{query}|graphql|{}", sort.unwrap_or(""));
     let hash = Sha256::digest(key.as_bytes());
     let name: String = hash.iter().take(10).map(|b| format!("{b:02x}")).collect();
     dir.join("explore").join(format!("{name}.json"))
@@ -498,23 +422,16 @@ mod tests {
     #[test]
     fn queries() {
         let popular = &CATEGORIES[0];
-        let q = |c: &Category, text: &str, checked: bool| search_query(c, text, checked, day());
-        assert_eq!(q(popular, "", true), "topic:windows stars:>200 archived:false created:<2026-09-23");
+        let q = |c: &Category, text: &str| search_query(c, text, day());
+        assert_eq!(q(popular, ""), "topic:windows stars:>200 archived:false created:<2026-09-23");
         let recent = &CATEGORIES[1];
-        assert_eq!(
-            q(recent, "", false),
-            "topic:windows stars:>200 archived:false created:<2026-09-23 pushed:>2026-11-22"
-        );
+        assert_eq!(q(recent, ""), "topic:windows stars:>200 archived:false created:<2026-09-23 pushed:>2026-11-22");
         let tools = CATEGORIES.iter().find(|c| c.label == "Developer tools").unwrap();
-        assert_eq!(
-            q(tools, "", true),
-            "topic:windows topic:developer-tools stars:>100 archived:false created:<2026-09-23"
-        );
-        assert_eq!(q(tools, " notes ", true), "notes stars:>5 archived:false created:<2026-09-23");
-        assert_eq!(q(tools, "notes", false), "notes windows stars:>10 archived:false created:<2026-09-23");
-        assert_eq!(rest_sort(popular, ""), Some("stars"));
-        assert_eq!(rest_sort(recent, ""), Some("updated"));
-        assert_eq!(rest_sort(popular, "x"), None);
+        assert_eq!(q(tools, ""), "topic:windows topic:developer-tools stars:>100 archived:false created:<2026-09-23");
+        assert_eq!(q(tools, " notes "), "notes stars:>5 archived:false created:<2026-09-23");
+        assert_eq!(sort_order(popular, ""), Some("stars-desc"));
+        assert_eq!(sort_order(recent, ""), Some("updated-desc"));
+        assert_eq!(sort_order(popular, "x"), None);
     }
 
     #[test]
@@ -538,7 +455,6 @@ mod tests {
         assert_eq!(yazi.repo, "sxyazi/yazi");
         assert_eq!((yazi.release.as_str(), yazi.released.as_str()), ("v26.9.1", "2026-09-01"));
         assert_eq!(yazi.language, "Rust");
-        assert_eq!(yazi.windows, Some(true));
 
         let err = parse_graphql(r#"{"data":null,"errors":[{"message":"Bad credentials"}]}"#).unwrap_err();
         assert!(err.to_string().contains("Bad credentials"));
@@ -559,17 +475,6 @@ mod tests {
     }
 
     #[test]
-    fn rest_results() {
-        let json = r#"{"total_count":2,"items":[
-          {"full_name":"a/b","name":"b","owner":{"login":"a","avatar_url":"https://a/u/3"},"description":"Tool","stargazers_count":900,"language":"Go","html_url":"https://github.com/a/b"},
-          {"full_name":"c/d","name":"d","owner":{"login":"c"},"description":null,"stargazers_count":10,"language":null,"html_url":""}]}"#;
-        let repos = parse_rest(json).unwrap();
-        assert_eq!(repos.len(), 2);
-        assert_eq!(repos[0].stars, 900);
-        assert_eq!(repos[1].windows, None, "not checked without a token");
-    }
-
-    #[test]
     fn recent_releases_first() {
         let r = |name: &str, released: &str| ExploreRepo {
             repo: name.into(),
@@ -583,45 +488,40 @@ mod tests {
 
     #[test]
     fn limit_messages() {
-        assert!(limit_message(None, false).contains("token"));
-        assert!(!limit_message(Some(1_800_000_000), true).contains("token"));
-        assert!(limit_message(Some(1_800_000_000), true).contains("until"));
+        assert!(limit_message(None).contains("for now"));
+        assert!(limit_message(Some(1_800_000_000)).contains("until"));
     }
 
-    /// `cargo test -p am-sources -- --ignored explore_live`; set
-    /// `AM_TEST_GITHUB_TOKEN` to also try the GraphQL search.
+    /// `AM_TEST_GITHUB_TOKEN=… cargo test -p am-sources -- --ignored explore_live`
     #[tokio::test]
-    #[ignore = "uses the network"]
+    #[ignore = "uses the network and a GitHub token"]
     async fn explore_live() {
         let dir = std::env::temp_dir().join(format!("am-explore-live-{}", std::process::id()));
         let tools = CATEGORIES.iter().find(|c| c.label == "Utilities").unwrap();
-        let rest = search(&GithubClient::new("").unwrap(), &dir, tools, "").await.unwrap();
-        assert!(!rest.checked && rest.repos.len() > 5, "{rest:?}");
-        println!("REST: {:?}", rest.repos.iter().map(|r| &r.repo).collect::<Vec<_>>());
-        if let Ok(token) = std::env::var("AM_TEST_GITHUB_TOKEN") {
-            let gql = search(&GithubClient::new(&token).unwrap(), &dir, tools, "").await.unwrap();
-            assert!(gql.checked && !gql.repos.is_empty());
-            assert!(gql.repos.iter().all(|r| r.windows == Some(true) && !r.release.is_empty()));
-            println!(
-                "GraphQL kept {} of 50: {:?}",
-                gql.repos.len(),
-                gql.repos.iter().map(|r| &r.repo).take(8).collect::<Vec<_>>()
-            );
-        }
+        let none = search(&GithubClient::new("").unwrap(), &dir, tools, "").await;
+        assert!(none.is_err(), "no search without a token");
+        let token = std::env::var("AM_TEST_GITHUB_TOKEN").expect("AM_TEST_GITHUB_TOKEN");
+        let gql = search(&GithubClient::new(&token).unwrap(), &dir, tools, "").await.unwrap();
+        assert!(!gql.repos.is_empty());
+        assert!(gql.repos.iter().all(|r| !r.release.is_empty()));
+        println!(
+            "GraphQL kept {} of 50: {:?}",
+            gql.repos.len(),
+            gql.repos.iter().map(|r| &r.repo).take(8).collect::<Vec<_>>()
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
     async fn cached_results_are_reused() {
         let dir = std::env::temp_dir().join(format!("am-explore-{}", std::process::id()));
-        let client = GithubClient::new("").unwrap();
+        let client = GithubClient::new("test-token").unwrap();
         let popular = &CATEGORIES[0];
-        let query = search_query(popular, "", false, chrono::Local::now().date_naive());
-        let file = cache_file(&dir, &query, false, Some("stars"));
+        let query = search_query(popular, "", chrono::Local::now().date_naive());
+        let file = cache_file(&dir, &query, Some("stars-desc"));
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let saved = ExploreResult {
             repos: vec![ExploreRepo { repo: "cached/app".into(), ..Default::default() }],
-            checked: false,
             fetched: chrono::Utc::now().to_rfc3339(),
             stale: None,
         };

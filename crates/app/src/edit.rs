@@ -4,6 +4,15 @@ use am_core::{
     GithubBinding, InstallMethod, Override, ResolvedApp, SourceBinding, SourceKind, UpdatePolicy, VersionDetection,
 };
 
+/// The rows of the dialog's Source list. GitHub comes last, so the list can
+/// leave it out while the GitHub source is off.
+pub const SOURCE_AUTO: i32 = 0;
+pub const SOURCE_NONE: i32 = 1;
+pub const SOURCE_WINGET: i32 = 2;
+pub const SOURCE_SCOOP: i32 = 3;
+pub const SOURCE_CHOCO: i32 = 4;
+pub const SOURCE_GITHUB: i32 = 5;
+
 /// The form's fields, independent of Slint.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Form {
@@ -61,22 +70,22 @@ pub fn form_from(app: &ResolvedApp) -> Form {
         ..Default::default()
     };
     match &ov.binding {
-        SourceBinding::Auto => f.source_index = 0,
-        SourceBinding::Unlinked => f.source_index = 1,
+        SourceBinding::Auto => f.source_index = SOURCE_AUTO,
+        SourceBinding::Unlinked => f.source_index = SOURCE_NONE,
         SourceBinding::WinGet { id } => {
-            f.source_index = 2;
+            f.source_index = SOURCE_WINGET;
             f.package_id = id.clone();
         }
         SourceBinding::GitHub(b) => {
-            f.source_index = 3;
+            f.source_index = SOURCE_GITHUB;
             fill_github(&mut f, b);
         }
         SourceBinding::Scoop { id } => {
-            f.source_index = 4;
+            f.source_index = SOURCE_SCOOP;
             f.package_id = id.clone();
         }
         SourceBinding::Chocolatey { id } => {
-            f.source_index = 5;
+            f.source_index = SOURCE_CHOCO;
             f.package_id = id.clone();
         }
     }
@@ -131,7 +140,7 @@ fn fill_github(f: &mut Form, b: &GithubBinding) {
 
 /// A fresh form for "Add GitHub app".
 pub fn new_github_form() -> Form {
-    Form { source_index: 3, verify: true, version_index: 1, ..Default::default() }
+    Form { source_index: SOURCE_GITHUB, verify: true, version_index: 1, ..Default::default() }
 }
 
 /// Builds the override from the form, keeping what the form does not show
@@ -144,19 +153,19 @@ pub fn override_from(
     pin_id: Option<&str>,
 ) -> Result<Override, String> {
     let binding = match form.source_index {
-        1 => SourceBinding::Unlinked,
-        2 | 4 | 5 => {
+        SOURCE_NONE => SourceBinding::Unlinked,
+        SOURCE_WINGET | SOURCE_SCOOP | SOURCE_CHOCO => {
             let id = form.package_id.trim().to_string();
             match (form.source_index, id.is_empty()) {
-                (2, true) => return Err("Enter the WinGet package id (for example Git.Git).".into()),
-                (4, true) => return Err("Enter the Scoop app name (for example 7zip).".into()),
-                (5, true) => return Err("Enter the Chocolatey package id (for example googlechrome).".into()),
-                (2, false) => SourceBinding::WinGet { id },
-                (4, false) => SourceBinding::Scoop { id },
+                (SOURCE_WINGET, true) => return Err("Enter the WinGet package id (for example Git.Git).".into()),
+                (SOURCE_SCOOP, true) => return Err("Enter the Scoop app name (for example 7zip).".into()),
+                (_, true) => return Err("Enter the Chocolatey package id (for example googlechrome).".into()),
+                (SOURCE_WINGET, false) => SourceBinding::WinGet { id },
+                (SOURCE_SCOOP, false) => SourceBinding::Scoop { id },
                 _ => SourceBinding::Chocolatey { id },
             }
         }
-        3 => {
+        SOURCE_GITHUB => {
             let method = match form.method_index {
                 1 => InstallMethod::Msi { args: form.installer_args.trim().to_string() },
                 2 => InstallMethod::Msix,
@@ -276,7 +285,7 @@ mod tests {
         assert_eq!(form.package_id, "newdee.Magpie");
         assert!(detected_text(&app).contains("newdee.Magpie"));
 
-        form.source_index = 3;
+        form.source_index = SOURCE_GITHUB;
         form.repo = "https://github.com/j-loewen/magpie".into();
         form.asset_pattern = "magpie-*-setup.exe".into();
         form.pin_winget = true;
@@ -289,7 +298,7 @@ mod tests {
 
         // And back into the form.
         let again = form_from(&magpie(ov.clone()));
-        assert_eq!(again.source_index, 3);
+        assert_eq!(again.source_index, SOURCE_GITHUB);
         assert_eq!(again.repo, "j-loewen/magpie");
         assert!(again.pin_winget);
     }
@@ -315,7 +324,7 @@ mod tests {
             InstallMethod::Zip { target_dir: "C:/Tools/B".into(), keep: vec!["config/*".into(), "*.ini".into()] }
         );
 
-        let f = Form { source_index: 2, ..Default::default() };
+        let f = Form { source_index: SOURCE_WINGET, ..Default::default() };
         assert!(override_from(&f, &base, "", None).is_err(), "winget id missing");
         let f = Form { version_index: 2, ..Default::default() };
         assert!(override_from(&f, &base, "", None).is_err(), "exe missing");
@@ -324,9 +333,10 @@ mod tests {
     #[test]
     fn scoop_and_chocolatey_bindings() {
         let base = Override::default();
-        for (index, expected) in
-            [(4, SourceBinding::Scoop { id: "7zip".into() }), (5, SourceBinding::Chocolatey { id: "7zip".into() })]
-        {
+        for (index, expected) in [
+            (SOURCE_SCOOP, SourceBinding::Scoop { id: "7zip".into() }),
+            (SOURCE_CHOCO, SourceBinding::Chocolatey { id: "7zip".into() }),
+        ] {
             let f = Form { source_index: index, package_id: " 7zip ".into(), ..Default::default() };
             let ov = override_from(&f, &base, "", None).unwrap();
             assert_eq!(ov.binding, expected);

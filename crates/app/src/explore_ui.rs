@@ -145,10 +145,41 @@ fn heading(category: usize, text: &str) -> String {
     }
 }
 
+/// Whether GitHub can be browsed: the source is on and there is a token.
+/// GitHub's search without a token cannot tell which repos have a download
+/// for this PC, so the page then searches WinGet only.
+pub fn github_browsable(settings: &am_core::settings::Settings) -> bool {
+    settings.github_enabled && !settings.github_token.trim().is_empty()
+}
+
+/// Follows the GitHub settings: shows or hides GitHub on the page.
+pub fn set_github(ui: &MainWindow, settings: &am_core::settings::Settings) {
+    let es = ui.global::<ExploreState>();
+    es.set_github_source(settings.github_enabled);
+    let browsable = github_browsable(settings);
+    if es.get_github() == browsable {
+        return;
+    }
+    es.set_github(browsable);
+    PAGE.with(|p| {
+        let mut p = p.borrow_mut();
+        p.generation += 1;
+        p.github = None;
+    });
+    es.set_busy(false);
+    es.set_note(SharedString::new());
+    es.set_note_error(false);
+    if ui.global::<AppState>().get_page() == "explore" {
+        es.invoke_opened();
+    }
+    refresh(ui);
+}
+
 /// Runs the search the page shows: the chosen shelf, or the typed text on
 /// GitHub and WinGet at the same time.
 fn search(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) {
     let es = ui.global::<ExploreState>();
+    let github = es.get_github();
     let text = es.get_text().trim().to_string();
     let category = es.get_category().max(0) as usize;
     let generation = PAGE.with(|p| {
@@ -159,7 +190,7 @@ fn search(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) {
         p.generation
     });
     es.set_heading(heading(category, &text).into());
-    es.set_busy(true);
+    es.set_busy(github);
     es.set_note(SharedString::new());
     es.set_note_error(false);
     es.set_winget_for(text.as_str().into());
@@ -167,55 +198,52 @@ fn search(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) {
     refresh(ui);
 
     let (eng, weak, t) = (engine.clone(), ui.as_weak(), text.clone());
-    rt.spawn(async move {
-        let result = eng.explore(category, &t).await;
-        let owners: Vec<(String, String)> = result
-            .as_ref()
-            .map(|r| r.repos.iter().map(|x| (x.owner.clone(), x.avatar_url.clone())).collect())
-            .unwrap_or_default();
-        let _ = weak.upgrade_in_event_loop(move |ui| {
-            if PAGE.with(|p| p.borrow().generation) != generation {
-                return;
-            }
-            let es = ui.global::<ExploreState>();
-            es.set_busy(false);
-            match result {
-                Ok(r) => {
-                    let note = match (&r.stale, r.checked) {
-                        (Some(stale), _) => stale.clone(),
-                        (None, false) => "Without a GitHub token, the results are not checked for Windows downloads. Add a token in Settings to see only installable apps.".into(),
-                        (None, true) => String::new(),
-                    };
-                    es.set_note_error(r.stale.is_some());
-                    es.set_note(note.into());
-                    PAGE.with(|p| p.borrow_mut().github = Some(r));
-                }
-                Err(e) => {
-                    es.set_note_error(true);
-                    es.set_note(format!("{e:#}").into());
-                }
-            }
-            refresh(&ui);
-        });
-        // Avatars one by one; each shows up as it arrives.
-        let mut seen = std::collections::HashSet::new();
-        for (owner, url) in owners {
-            let lower = owner.to_lowercase();
-            if !seen.insert(lower.clone()) {
-                continue;
-            }
-            let Some(file) = eng.explore_avatar(&owner, &url).await else { continue };
+    if github {
+        rt.spawn(async move {
+            let result = eng.explore(category, &t).await;
+            let owners: Vec<(String, String)> = result
+                .as_ref()
+                .map(|r| r.repos.iter().map(|x| (x.owner.clone(), x.avatar_url.clone())).collect())
+                .unwrap_or_default();
             let _ = weak.upgrade_in_event_loop(move |ui| {
-                if PAGE.with(|p| p.borrow().avatars.contains_key(&lower)) {
+                if PAGE.with(|p| p.borrow().generation) != generation {
                     return;
                 }
-                if let Ok(image) = slint::Image::load_from_path(&file) {
-                    PAGE.with(|p| p.borrow_mut().avatars.insert(lower, image));
-                    refresh(&ui);
+                let es = ui.global::<ExploreState>();
+                es.set_busy(false);
+                match result {
+                    Ok(r) => {
+                        es.set_note_error(r.stale.is_some());
+                        es.set_note(r.stale.clone().unwrap_or_default().into());
+                        PAGE.with(|p| p.borrow_mut().github = Some(r));
+                    }
+                    Err(e) => {
+                        es.set_note_error(true);
+                        es.set_note(format!("{e:#}").into());
+                    }
                 }
+                refresh(&ui);
             });
-        }
-    });
+            // Avatars one by one; each shows up as it arrives.
+            let mut seen = std::collections::HashSet::new();
+            for (owner, url) in owners {
+                let lower = owner.to_lowercase();
+                if !seen.insert(lower.clone()) {
+                    continue;
+                }
+                let Some(file) = eng.explore_avatar(&owner, &url).await else { continue };
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    if PAGE.with(|p| p.borrow().avatars.contains_key(&lower)) {
+                        return;
+                    }
+                    if let Ok(image) = slint::Image::load_from_path(&file) {
+                        PAGE.with(|p| p.borrow_mut().avatars.insert(lower, image));
+                        refresh(&ui);
+                    }
+                });
+            }
+        });
+    }
 
     if !text.is_empty() {
         let (eng, weak) = (engine.clone(), ui.as_weak());
@@ -252,8 +280,9 @@ pub fn wire(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) 
     let (eng, h, weak) = (engine.clone(), rt.clone(), ui.as_weak());
     es.on_opened(move || {
         let Some(ui) = weak.upgrade() else { return };
+        let es = ui.global::<ExploreState>();
         let loaded = PAGE.with(|p| p.borrow().github.is_some());
-        if !loaded && !ui.global::<ExploreState>().get_busy() {
+        if es.get_github() && !loaded && !es.get_busy() {
             search(&ui, &eng, &h);
         } else {
             refresh(&ui);

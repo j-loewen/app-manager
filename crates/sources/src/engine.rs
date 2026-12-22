@@ -170,6 +170,16 @@ fn now() -> String {
 }
 
 /// Expands `%VAR%` environment variables in a path.
+/// The override as it applies now: with the GitHub source off, a GitHub
+/// link is ignored (but stays stored, for when it is turned on again).
+fn effective_override(ov: Option<&Override>, github_enabled: bool) -> Override {
+    let mut ov = ov.cloned().unwrap_or_default();
+    if !github_enabled && matches!(ov.binding, am_core::SourceBinding::GitHub(_)) {
+        ov.binding = am_core::SourceBinding::Auto;
+    }
+    ov
+}
+
 fn expand_env(path: &str) -> String {
     let re = regex::Regex::new(r"%([A-Za-z0-9_()]+)%").expect("valid regex");
     re.replace_all(path, |c: &regex::Captures| std::env::var(&c[1]).unwrap_or_else(|_| c[0].to_string())).into_owned()
@@ -281,6 +291,7 @@ impl Engine {
         }
         *self.settings.write().expect("settings lock") = settings;
         self.resolve_all();
+        self.emit_sources();
     }
 
     /// The GitHub client (App Manager's own updates use it too).
@@ -342,8 +353,10 @@ impl Engine {
                 .packages
                 .iter()
                 .filter(|p| settings.show_msix || !p.fingerprint.starts_with("msix:"))
+                // Apps added from GitHub only exist through the GitHub source.
+                .filter(|p| settings.github_enabled || p.source != SourceKind::GitHub)
                 .map(|p| {
-                    let ov = st.overrides.get(&p.fingerprint).cloned().unwrap_or_default();
+                    let ov = effective_override(st.overrides.get(&p.fingerprint), settings.github_enabled);
                     let target = target_for(p, &ov);
                     let lookup = lookup_key(&target).and_then(|k| st.latest.get(&k).cloned());
                     let installed = match &ov.version_detection {
@@ -404,7 +417,7 @@ impl Engine {
             status(SourceKind::Cargo, settings.cargo_enabled),
             status(SourceKind::Npm, settings.npm_enabled),
             status(SourceKind::Pip, settings.pip_enabled),
-            SourceStatus { kind: SourceKind::GitHub, available: true, enabled: true },
+            SourceStatus { kind: SourceKind::GitHub, available: true, enabled: settings.github_enabled },
         ]));
     }
 
@@ -548,6 +561,7 @@ impl Engine {
     /// answer (GitHub repos, WinGet ids the user picked). `only` limits the
     /// lookup to one app.
     async fn check_targets(&self, only: Option<&str>) {
+        let github_enabled = self.settings().github_enabled;
         let targets: Vec<(String, UpdateTarget)> = {
             let st = self.state();
             let mut seen = std::collections::HashSet::new();
@@ -555,7 +569,7 @@ impl Engine {
                 .iter()
                 .filter(|p| only.is_none_or(|fp| p.fingerprint == fp))
                 .filter_map(|p| {
-                    let ov = st.overrides.get(&p.fingerprint).cloned().unwrap_or_default();
+                    let ov = effective_override(st.overrides.get(&p.fingerprint), github_enabled);
                     if ov.policy == UpdatePolicy::Ignore {
                         return None;
                     }
@@ -1268,6 +1282,7 @@ impl Engine {
     /// Searches GitHub for Windows apps: a shelf of `explore::CATEGORIES`,
     /// or the typed text.
     pub async fn explore(&self, category: usize, text: &str) -> anyhow::Result<crate::explore::ExploreResult> {
+        anyhow::ensure!(self.settings().github_enabled, "GitHub is turned off in Settings → Sources.");
         let shelf = crate::explore::CATEGORIES.get(category).unwrap_or(&crate::explore::CATEGORIES[0]);
         crate::explore::search(&self.github, &self.paths.cache_dir, shelf, text).await
     }
@@ -1452,6 +1467,22 @@ pub(crate) async fn join_all<F: std::future::Future>(futures: Vec<F>) -> Vec<F::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn github_links_are_ignored_while_github_is_off() {
+        let linked = Override {
+            binding: am_core::SourceBinding::GitHub(GithubBinding { repo: "o/r".into(), ..Default::default() }),
+            policy: UpdatePolicy::Manual,
+            ..Default::default()
+        };
+        assert_eq!(effective_override(Some(&linked), true), linked);
+        let off = effective_override(Some(&linked), false);
+        assert_eq!(off.binding, am_core::SourceBinding::Auto);
+        assert_eq!(off.policy, UpdatePolicy::Manual, "the rest of the fix stays");
+        let winget = Override { binding: am_core::SourceBinding::WinGet { id: "A.B".into() }, ..Default::default() };
+        assert_eq!(effective_override(Some(&winget), false), winget);
+        assert_eq!(effective_override(None, false), Override::default());
+    }
 
     #[test]
     fn lookup_keys() {

@@ -213,6 +213,8 @@ export global ListsState {
     in-out property <string> description;
     in-out property <[ListEntry]> entries;
     in-out property <int> missing;
+    /// Entries that cannot be installed now (GitHub apps while GitHub is off).
+    in-out property <int> blocked;
     callback open(int);
     callback install-all();
     callback install-one(string);
@@ -287,6 +289,11 @@ export global ExploreState {
     in-out property <bool> winget-busy;
     /// The text the WinGet results are for (empty: no WinGet search).
     in-out property <string> winget-for;
+    /// GitHub can be browsed: the source is on and there is a token.
+    in-out property <bool> github: true;
+    /// The GitHub source is on (without a token the page says how to
+    /// browse GitHub).
+    in-out property <bool> github-source: true;
 
     callback opened();
     callback search();
@@ -338,6 +345,7 @@ export global SettingsState {
     in-out property <bool> cargo-enabled: true;
     in-out property <bool> npm-enabled: true;
     in-out property <bool> pip-enabled: true;
+    in-out property <bool> github-enabled: true;
     in-out property <bool> show-msix;
     /// Tray, autostart and toasts work here (Windows for now).
     in property <bool> desktop-supported;

@@ -32,6 +32,10 @@ component EntryButton inherits HorizontalLayout {
         text: "Installing…";
         enabled: false;
     }
+    if entry.state == 4: Button {
+        text: "GitHub is off";
+        enabled: false;
+    }
 }
 
 component EntryRow inherits Rectangle {
@@ -72,7 +76,7 @@ component EntryRow inherits Rectangle {
             EntryButton { entry: root.entry; }
         }
         if !editable: Text {
-            text: entry.state == 0 ? "Not installed" : entry.state == 2 ? "Update available" : "Installed";
+            text: entry.state == 0 ? "Not installed" : entry.state == 2 ? "Update available" : entry.state == 4 ? "GitHub is off" : "Installed";
             color: entry.state == 0 ? Theme.accent : Theme.text-tertiary;
             vertical-alignment: center;
         }
@@ -116,7 +120,7 @@ export component ListPage inherits VerticalLayout {
         VerticalLayout {
             alignment: center;
             Button {
-                text: ListsState.missing > 0 ? "Install missing (" + ListsState.missing + ")" : ListsState.entries.length > 0 ? "All installed" : "Install all";
+                text: ListsState.missing > 0 ? "Install missing (" + ListsState.missing + ")" : ListsState.blocked > 0 ? "Nothing to install" : ListsState.entries.length > 0 ? "All installed" : "Install all";
                 icon: Icons.download;
                 colorize-icon: true;
                 primary: true;

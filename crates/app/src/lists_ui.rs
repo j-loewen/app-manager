@@ -1,8 +1,8 @@
 //! Lists in the sidebar, the list page, sharing and "Add to list…".
 
-use crate::explore_ui::state_of;
 use crate::{
-    AppState, ConfirmState, ListEntry, ListNav, ListsState, MainWindow, install_dialog, show_notice, view, with_ui,
+    AppState, ConfirmState, ListEntry, ListNav, ListsState, MainWindow, SettingsState, Ui, install_dialog, show_notice,
+    view, with_ui,
 };
 use am_core::lists::{AppList, ListApp, ListFile, ListSource};
 use am_sources::engine::{Engine, folder_vars, list_app_for};
@@ -40,12 +40,23 @@ fn detail(app: &ListApp) -> String {
 }
 
 /// The rows for these apps, with whether each is installed.
-fn entries(apps: &[ListApp]) -> Vec<ListEntry> {
+/// An entry's state: 0 not installed, 1 installed, 2 update, 3 installing,
+/// 4 cannot be installed (a GitHub app while the GitHub source is off).
+fn state_of(u: &Ui, app: &ListApp, github: bool) -> (i32, Option<String>) {
+    let (state, fp) = crate::explore_ui::state_of(&u.apps, &u.ops, &app.key());
+    if state == 0 && app.source == ListSource::Github && !github { (4, None) } else { (state, fp) }
+}
+
+fn github_on(ui: &MainWindow) -> bool {
+    ui.global::<SettingsState>().get_github_enabled()
+}
+
+fn entries(apps: &[ListApp], github: bool) -> Vec<ListEntry> {
     with_ui(|u| {
         apps.iter()
             .map(|app| {
                 let key = app.key();
-                let (state, fp) = state_of(&u.apps, &u.ops, &key);
+                let (state, fp) = state_of(u, app, github);
                 let icon = fp.and_then(|fp| u.icons.get(&fp).cloned());
                 let (r, g, b) = view::tint(&app.name);
                 ListEntry {
@@ -94,8 +105,9 @@ pub fn refresh(ui: &MainWindow) {
     }
     let ls = ui.global::<ListsState>();
     let Some(list) = current(ui) else { return };
-    let rows = entries(&list.apps);
+    let rows = entries(&list.apps, github_on(ui));
     ls.set_missing(rows.iter().filter(|r| r.state == 0).count() as i32);
+    ls.set_blocked(rows.iter().filter(|r| r.state == 4).count() as i32);
     ls.set_name(list.name.as_str().into());
     ls.set_description(list.description.as_str().into());
     ls.set_entries(ModelRc::new(VecModel::from(rows)));
@@ -129,7 +141,7 @@ fn preview(ui: &MainWindow, file: ListFile, notes: Vec<String>) {
     ls.set_edit_open(false);
     ls.set_preview_name(file.name.as_str().into());
     ls.set_preview_description(file.description.as_str().into());
-    ls.set_preview_entries(ModelRc::new(VecModel::from(entries(&file.apps))));
+    ls.set_preview_entries(ModelRc::new(VecModel::from(entries(&file.apps, github_on(ui)))));
     ls.set_preview_notes(notes.join("\n").into());
     LISTS.with(|l| l.borrow_mut().import = Some(file));
     ls.set_preview_open(true);
@@ -314,8 +326,9 @@ pub fn wire(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) 
     ls.on_install_all(move || {
         let Some(ui) = weak.upgrade() else { return };
         let Some(list) = current(&ui) else { return };
+        let github = github_on(&ui);
         let missing: Vec<ListApp> =
-            with_ui(|u| list.apps.iter().filter(|a| state_of(&u.apps, &u.ops, &a.key()).0 == 0).cloned().collect());
+            with_ui(|u| list.apps.iter().filter(|a| state_of(u, a, github).0 == 0).cloned().collect());
         if missing.is_empty() {
             return;
         }
@@ -334,7 +347,8 @@ pub fn wire(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) 
         let Some(app) = current(&ui).and_then(|l| l.apps.into_iter().find(|a| a.key() == key.as_str())) else {
             return;
         };
-        let (state, fp) = with_ui(|u| state_of(&u.apps, &u.ops, &app.key()));
+        let github = github_on(&ui);
+        let (state, fp) = with_ui(|u| state_of(u, &app, github));
         match (state, fp) {
             (2, Some(fp)) => ui.global::<AppState>().invoke_update(fp.into()),
             // Without saved settings, the dialog lets the user choose.

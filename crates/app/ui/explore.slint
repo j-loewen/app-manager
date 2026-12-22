@@ -1,5 +1,5 @@
 import { Button, LineEdit, ScrollView, Spinner } from "std-widgets.slint";
-import { ExploreItem, ExploreState, Icons, ListsState, Theme } from "globals.slint";
+import { AppState, ExploreItem, ExploreState, Icons, ListsState, Theme } from "globals.slint";
 import { Avatar, IconButton } from "controls.slint";
 
 /// The button of an Explore entry, by its state.
@@ -250,7 +250,7 @@ export component ExplorePage inherits VerticalLayout {
         spacing: 8px;
         LineEdit {
             text <=> ExploreState.text;
-            placeholder-text: "Search GitHub and WinGet for apps";
+            placeholder-text: ExploreState.github ? "Search GitHub and WinGet for apps" : "Search WinGet for apps";
             accepted => { ExploreState.search(); }
         }
         Button {
@@ -262,7 +262,7 @@ export component ExplorePage inherits VerticalLayout {
         }
     }
 
-    Flickable {
+    if ExploreState.github: Flickable {
         height: 28px;
         content-width: chips.preferred-width;
         chips := HorizontalLayout {
@@ -299,15 +299,44 @@ export component ExplorePage inherits VerticalLayout {
             }
             for item in ExploreState.winget: WingetRow { item: item; }
 
-            SectionHeading {
+            if ExploreState.github: SectionHeading {
                 text: ExploreState.heading;
                 busy: ExploreState.busy;
             }
-            if !ExploreState.busy && ExploreState.items.length == 0 && !ExploreState.note-error: Text {
+            if ExploreState.github && !ExploreState.busy && ExploreState.items.length == 0 && !ExploreState.note-error: Text {
                 text: "No apps found.";
                 color: Theme.text-tertiary;
             }
-            ExploreGrid { items: ExploreState.items; }
+            if ExploreState.github: ExploreGrid { items: ExploreState.items; }
+
+            // Without GitHub only WinGet can be searched.
+            if !ExploreState.github && ExploreState.winget-for == "": VerticalLayout {
+                padding-top: 60px;
+                spacing: 8px;
+                Text {
+                    text: "Search WinGet for apps to install";
+                    horizontal-alignment: center;
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: Theme.text-secondary;
+                }
+                if ExploreState.github-source: Text {
+                    text: "To browse GitHub apps here as well, add a GitHub token in Settings. Without one you can still add your own GitHub apps with Add GitHub app and keep them updated.";
+                    horizontal-alignment: center;
+                    color: Theme.text-tertiary;
+                    wrap: word-wrap;
+                }
+                if ExploreState.github-source: HorizontalLayout {
+                    alignment: center;
+                    Button {
+                        text: "Open Settings";
+                        clicked => {
+                            AppState.page = "settings";
+                            AppState.view-changed();
+                        }
+                    }
+                }
+            }
         }
     }
 }

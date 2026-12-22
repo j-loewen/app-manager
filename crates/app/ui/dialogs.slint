@@ -1,5 +1,5 @@
 import { Button, CheckBox, ComboBox, LineEdit, ScrollView, Spinner, TextEdit, Palette } from "std-widgets.slint";
-import { ConfirmState, EditState, Icons, InstallState, OpsState, RunningState, Theme } from "globals.slint";
+import { ConfirmState, EditState, Icons, InstallState, OpsState, RunningState, SettingsState, Theme } from "globals.slint";
 import { FormRow, Hint, IconButton, Panel } from "controls.slint";
 
 /// Dims the window and swallows clicks behind a dialog.
@@ -18,7 +18,7 @@ component SectionTitle inherits Text {
 
 /// Edit entry / Add GitHub app.
 export component EditDialog inherits Scrim {
-    property <bool> github: EditState.is-new || EditState.source-index == 3;
+    property <bool> github: EditState.is-new || EditState.source-index == 5;
 
     Panel {
         width: min(640px, parent.width - 48px);
@@ -69,18 +69,22 @@ export component EditDialog inherits Scrim {
                     if !EditState.is-new: FormRow {
                         label: "Source";
                         ComboBox {
-                            model: ["Automatic (as detected)", "None — do not check for updates", "WinGet package", "GitHub releases", "Scoop app", "Chocolatey package"];
+                            // GitHub is last, so the list can leave it out while
+                            // the source is off (unless the app is linked to it).
+                            model: SettingsState.github-enabled || EditState.source-index == 5
+                                ? ["Automatic (as detected)", "None — do not check for updates", "WinGet package", "Scoop app", "Chocolatey package", "GitHub releases"]
+                                : ["Automatic (as detected)", "None — do not check for updates", "WinGet package", "Scoop app", "Chocolatey package"];
                             current-index <=> EditState.source-index;
                         }
                     }
                     if !EditState.is-new && EditState.source-index == 0: Hint {
                         text: "Uses what the scan found. If that match is wrong (another app with the same name), pick None or link the right source.";
                     }
-                    if (EditState.source-index == 2 || EditState.source-index == 4 || EditState.source-index == 5) && !EditState.is-new: FormRow {
-                        label: EditState.source-index == 2 ? "WinGet id" : EditState.source-index == 4 ? "Scoop app" : "Chocolatey id";
+                    if (EditState.source-index == 2 || EditState.source-index == 3 || EditState.source-index == 4) && !EditState.is-new: FormRow {
+                        label: EditState.source-index == 2 ? "WinGet id" : EditState.source-index == 3 ? "Scoop app" : "Chocolatey id";
                         LineEdit {
                             text <=> EditState.package-id;
-                            placeholder-text: EditState.source-index == 2 ? "Publisher.App" : EditState.source-index == 4 ? "e.g. 7zip" : "e.g. googlechrome";
+                            placeholder-text: EditState.source-index == 2 ? "Publisher.App" : EditState.source-index == 3 ? "e.g. 7zip" : "e.g. googlechrome";
                         }
                     }
                     if github: FormRow {

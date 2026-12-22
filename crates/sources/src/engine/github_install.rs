@@ -209,6 +209,7 @@ pub fn best_new_entry(new: &[Package], name: &str, repo: &str) -> Option<String>
 impl Engine {
     /// Looks up a repo's latest release and the assets that fit this PC.
     pub async fn preview_install(&self, repo: &str) -> anyhow::Result<InstallPreview> {
+        anyhow::ensure!(self.settings().github_enabled, "GitHub is turned off in Settings → Sources.");
         let binding = GithubBinding { repo: repo.trim().to_string(), ..Default::default() };
         let (owner, name) = binding.owner_repo().context("enter the repo as owner/repo or its GitHub link")?;
         let (owner, name) = (owner.to_string(), name.to_string());

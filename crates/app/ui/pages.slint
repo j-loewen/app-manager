@@ -286,6 +286,14 @@ export component SettingsPage inherits ScrollView {
                 }
             }
             FormRow {
+                label: "GitHub";
+                Switch {
+                    text: "Enabled (apps linked to a GitHub repo, Add GitHub app, GitHub on Explore)";
+                    checked <=> SettingsState.github-enabled;
+                    toggled => { SettingsState.changed(); }
+                }
+            }
+            if SettingsState.github-enabled: FormRow {
                 label: "GitHub token";
                 LineEdit {
                     input-type: password;
@@ -294,8 +302,8 @@ export component SettingsPage inherits ScrollView {
                     edited => { SettingsState.changed(); }
                 }
             }
-            Hint {
-                text: "Without a token GitHub allows 60 checks per hour. A fine-grained token with no permissions raises that to 5000 and gives access to your private repos when granted.";
+            if SettingsState.github-enabled: Hint {
+                text: "Without a token you can add your own GitHub apps and keep them updated; GitHub allows 60 checks per hour. A token also lets Explore browse GitHub apps, and raises the limit to 5000. A fine-grained token with no permissions is enough; it gives access to your private repos when granted.";
             }
         }
 

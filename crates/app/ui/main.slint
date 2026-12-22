@@ -52,7 +52,7 @@ component Header inherits HorizontalLayout {
         enabled: AppState.count-updates > 0 && !AppState.busy;
         clicked => { AppState.update-all(); }
     }
-    Button {
+    if SettingsState.github-enabled: Button {
         text: "Add GitHub app";
         icon: Icons.plus;
         colorize-icon: true;
@@ -80,6 +80,12 @@ component Sidebar inherits Rectangle {
         spacing: 2px;
 
         NavButton {
+            icon: Icons.compass;
+            label: "Explore";
+            selected: AppState.page == "explore";
+            clicked => { AppState.page = "explore"; ExploreState.opened(); }
+        }
+        NavButton {
             icon: Icons.apps;
             label: "Installed";
             badge: AppState.count-installed;
@@ -101,12 +107,6 @@ component Sidebar inherits Rectangle {
             selected: AppState.page == "ignored";
             clicked => { AppState.page = "ignored"; root.navigate(); }
         }
-        NavButton {
-            icon: Icons.compass;
-            label: "Explore";
-            selected: AppState.page == "explore";
-            clicked => { AppState.page = "explore"; ExploreState.opened(); }
-        }
 
         // Sources and lists scroll when the window is short.
         Flickable {
@@ -124,7 +124,7 @@ component Sidebar inherits Rectangle {
                     selected: AppState.page == source.page;
                     clicked => { AppState.page = source.page; root.navigate(); }
                 }
-                NavButton {
+                if SettingsState.github-enabled: NavButton {
                     icon: Icons.branch;
                     label: "GitHub";
                     badge: AppState.count-github;
