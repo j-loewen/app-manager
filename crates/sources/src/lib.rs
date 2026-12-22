@@ -13,6 +13,7 @@ pub mod explore;
 pub mod github;
 pub mod icons;
 pub mod install;
+pub mod launch;
 pub mod merge;
 pub mod npm;
 pub mod ops;

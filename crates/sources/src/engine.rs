@@ -84,6 +84,8 @@ pub enum Event {
     Sources(Vec<SourceStatus>),
     /// App icons as image files, by fingerprint (all of them each time).
     Icons(HashMap<String, std::path::PathBuf>),
+    /// What starts each app, by fingerprint (all of them each time).
+    Launchers(HashMap<String, crate::launch::Target>),
     /// The operations queue changed (the whole list each time).
     Operations(Vec<Operation>),
     /// The lists of apps changed (all of them each time).
@@ -430,9 +432,20 @@ impl Engine {
         std::thread::spawn(move || {
             let _one_at_a_time = job.lock().unwrap_or_else(|e| e.into_inner());
             let started = std::time::Instant::now();
-            let icons = crate::icons::resolve(&packages, &dir);
-            tracing::info!("{} app icons in {} ms", icons.len(), started.elapsed().as_millis());
+            let (msix, shortcuts) = (crate::icons::msix_packages(), crate::icons::Shortcuts::start_menu());
+            let icons = crate::icons::resolve_with(&packages, &dir, &msix, &shortcuts);
+            let launchers = crate::launch::targets(&packages, &msix, &shortcuts);
+            for (fp, target) in &launchers {
+                tracing::debug!("start {fp}: {target:?}");
+            }
+            tracing::info!(
+                "{} app icons, {} startable apps in {} ms",
+                icons.len(),
+                launchers.len(),
+                started.elapsed().as_millis()
+            );
             sink(Event::Icons(icons));
+            sink(Event::Launchers(launchers));
         });
     }
 

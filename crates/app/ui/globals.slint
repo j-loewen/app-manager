@@ -25,6 +25,8 @@ export struct AppItem {
     status: string,
     progress: float,
     location: string,
+    /// The app can be started from its entry.
+    can-launch: bool,
 }
 
 /// One source in the app filter.
@@ -77,6 +79,7 @@ export global Icons {
     out property <image> bolt: @image-url("icons/bolt.svg");
     out property <image> log: @image-url("icons/log.svg");
     out property <image> clock: @image-url("icons/clock.svg");
+    out property <image> play: @image-url("icons/play.svg");
 }
 
 /// Colours derived from the Fluent palette so light and dark both work.
@@ -155,6 +158,8 @@ export global AppState {
     callback add-github-app();
     callback uninstall(id: string);
     callback open-location(id: string);
+    /// Starts the app, as the Start menu would.
+    callback launch(id: string);
     callback dismiss-notice();
 }
 
