@@ -1,7 +1,9 @@
 //! Updates of App Manager itself: checks on a schedule and on request, and
 //! installs the new version the way this copy was installed.
 
-use crate::{ConfirmState, MainWindow, SelfUpdateState, show_notice, toast, window_in_view, with_ui};
+use crate::{
+    AppState, ConfirmState, MainWindow, SelfUpdateState, SettingsState, show_notice, toast, window_in_view, with_ui,
+};
 use am_sources::engine::Engine;
 use am_sources::self_update::{self, Available, Channel};
 use slint::ComponentHandle;
@@ -44,6 +46,9 @@ fn channel_name(channel: Channel) -> &'static str {
 pub fn init(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle, background: bool) {
     let state = ui.global::<SelfUpdateState>();
     state.set_current(current_version().into());
+    if current_version() != env!("CARGO_PKG_VERSION") {
+        engine.set_own_version(&current_version());
+    }
     state.set_channel(channel_name(channel()).into());
 
     // What a portable update left behind.
@@ -148,6 +153,21 @@ fn check(weak: &slint::Weak<MainWindow>, engine: &Arc<Engine>, rt: &tokio::runti
             }
         });
     });
+}
+
+/// The Update button of App Manager's own entry in the list: the
+/// self-update, which can replace the running program.
+pub fn update_self(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) {
+    let ready = with_ui(|u| u.self_update.as_ref().is_some_and(|a| a.asset.is_some()));
+    if ready {
+        confirm_install(&ui.as_weak(), engine, rt);
+        return;
+    }
+    // Not checked yet, or nothing this copy can install: Settings says
+    // which and offers the update.
+    ui.global::<SettingsState>().set_tab(0);
+    ui.global::<AppState>().set_page("settings".into());
+    check(&ui.as_weak(), engine, rt, true);
 }
 
 fn confirm_install(weak: &slint::Weak<MainWindow>, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) {

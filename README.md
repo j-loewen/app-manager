@@ -196,6 +196,8 @@ App Manager looks for new versions of itself 20 seconds after it starts and then
 | MSIX | App Installer opens with the new package. |
 | Built from source | Only tells you about the new version. |
 
+**App Manager in its own list:** if you track App Manager as a GitHub app (`j-loewen/app-manager`), its entry shows the version that is running. Its **Update** button starts the self-update above, because an app cannot replace the folder it runs from. Update all and automatic updates leave it out.
+
 ## Status
 
 Phase 1 (shell, themes, views) and phase 2 (WinGet, registry, GitHub, overrides, manual and automatic updates, history) are implemented, and so is phase 3 (Scoop, Chocolatey, cargo, npm, pip). Phase 5 (tray, autostart, notifications, app icons, self-update) is implemented too. Linux sources are phase 4. Windows packages (ZIP, installer, MSIX) are built on every release.
