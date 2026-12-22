@@ -2,6 +2,7 @@
 //! last scan (so the app shows something immediately on start).
 
 use crate::identity::Override;
+use crate::lists::{AppList, ListApp};
 use crate::model::Package;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -61,6 +62,19 @@ CREATE TABLE IF NOT EXISTS history (
     to_version   TEXT NOT NULL,
     success      INTEGER NOT NULL,
     message      TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS lists (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    created     TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS list_items (
+    list_id  INTEGER NOT NULL,
+    position INTEGER NOT NULL,
+    key      TEXT NOT NULL,
+    data     TEXT NOT NULL,
+    PRIMARY KEY (list_id, key)
 );
 CREATE TABLE IF NOT EXISTS snapshot (
     id   INTEGER PRIMARY KEY CHECK (id = 1),
@@ -186,6 +200,81 @@ impl Db {
         Ok(data.and_then(|d| serde_json::from_str(&d).ok()).unwrap_or_default())
     }
 
+    /// All lists with their apps, by name.
+    pub fn lists(&self) -> anyhow::Result<Vec<AppList>> {
+        let mut stmt =
+            self.conn.prepare("SELECT id, name, description, created FROM lists ORDER BY name COLLATE NOCASE, id")?;
+        let mut lists: Vec<AppList> = stmt
+            .query_map([], |r| {
+                Ok(AppList {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    description: r.get(2)?,
+                    created: r.get(3)?,
+                    apps: Vec::new(),
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        let mut items = self.conn.prepare("SELECT data FROM list_items WHERE list_id = ?1 ORDER BY position")?;
+        for list in &mut lists {
+            for data in items.query_map([list.id], |r| r.get::<_, String>(0))? {
+                match serde_json::from_str::<ListApp>(&data?) {
+                    Ok(app) => list.apps.push(app),
+                    Err(e) => tracing::warn!("ignoring an unreadable app in list {}: {e}", list.name),
+                }
+            }
+        }
+        Ok(lists)
+    }
+
+    pub fn create_list(&self, name: &str, description: &str, created: &str) -> anyhow::Result<i64> {
+        self.conn.execute(
+            "INSERT INTO lists (name, description, created) VALUES (?1, ?2, ?3)",
+            params![name, description, created],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn rename_list(&self, id: i64, name: &str, description: &str) -> anyhow::Result<()> {
+        self.conn
+            .execute("UPDATE lists SET name = ?2, description = ?3 WHERE id = ?1", params![id, name, description])?;
+        Ok(())
+    }
+
+    pub fn delete_list(&mut self, id: i64) -> anyhow::Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM list_items WHERE list_id = ?1", [id])?;
+        tx.execute("DELETE FROM lists WHERE id = ?1", [id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Adds an app at the end of a list, or replaces the entry of the same
+    /// app (keeping its place). Returns false when the list does not exist.
+    pub fn add_to_list(&self, id: i64, app: &ListApp) -> anyhow::Result<bool> {
+        let exists: Option<i64> =
+            self.conn.query_row("SELECT id FROM lists WHERE id = ?1", [id], |r| r.get(0)).optional()?;
+        if exists.is_none() {
+            return Ok(false);
+        }
+        let next: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(position), -1) + 1 FROM list_items WHERE list_id = ?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        self.conn.execute(
+            "INSERT INTO list_items (list_id, position, key, data) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(list_id, key) DO UPDATE SET data = excluded.data",
+            params![id, next, app.key_lower(), serde_json::to_string(app)?],
+        )?;
+        Ok(true)
+    }
+
+    pub fn remove_from_list(&self, id: i64, key: &str) -> anyhow::Result<()> {
+        self.conn.execute("DELETE FROM list_items WHERE list_id = ?1 AND key = ?2", params![id, key.to_lowercase()])?;
+        Ok(())
+    }
+
     pub fn export(&self) -> anyhow::Result<Export> {
         Ok(Export { format: 1, overrides: self.overrides()?, custom_entries: self.custom_entries()? })
     }
@@ -249,6 +338,33 @@ mod tests {
         assert_eq!(h.len(), 3);
         assert_eq!(h[0].time, "t2");
         assert!(!h[1].success);
+    }
+
+    #[test]
+    fn lists_keep_their_apps_in_order() {
+        let mut db = Db::open_in_memory().unwrap();
+        let b = db.create_list("Work", "", "2026-12-22").unwrap();
+        let a = db.create_list("apps", "mine", "2026-12-22").unwrap();
+        assert!(db.add_to_list(b, &ListApp::winget("Git.Git", "Git")).unwrap());
+        assert!(db.add_to_list(b, &ListApp::github("a/b", "B")).unwrap());
+        // The same app again replaces its entry in place.
+        assert!(db.add_to_list(b, &ListApp::winget("git.git", "Git (renamed)")).unwrap());
+        assert!(!db.add_to_list(999, &ListApp::winget("X.Y", "X")).unwrap(), "no such list");
+
+        let lists = db.lists().unwrap();
+        assert_eq!(lists.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["apps", "Work"], "by name, any case");
+        assert_eq!(lists[0].description, "mine");
+        let work = &lists[1];
+        assert_eq!(work.apps.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Git (renamed)", "B"]);
+
+        db.remove_from_list(b, "WINGET:GIT.GIT").unwrap();
+        db.rename_list(a, "Apps", "").unwrap();
+        db.delete_list(b).unwrap();
+        let lists = db.lists().unwrap();
+        assert_eq!(lists.len(), 1);
+        assert_eq!(lists[0].name, "Apps");
+        let left: i64 = db.conn.query_row("SELECT COUNT(*) FROM list_items", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0, "a deleted list takes its apps along");
     }
 
     #[test]

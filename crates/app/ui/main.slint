@@ -1,12 +1,13 @@
 import { Button, LineEdit, CheckBox, ScrollView, Spinner, Palette } from "std-widgets.slint";
-import { AppItem, AppState, ConfirmState, EditState, ExploreItem, ExploreState, HistoryItem, InstallState, Icons, OpItem, OpsState, RunningState, SelfUpdateState, SettingsState, Theme } from "globals.slint";
+import { AppItem, AppState, ConfirmState, EditState, ExploreItem, ExploreState, HistoryItem, InstallState, ListEntry, ListNav, ListsState, Icons, OpItem, OpsState, RunningState, SelfUpdateState, SettingsState, Theme } from "globals.slint";
 import { IconButton, MenuRow, NavButton, Panel } from "controls.slint";
 import { AppGrid, AppList, EmptyState, ProgressLine } from "apps.slint";
 import { ConfirmDialog, EditDialog, InstallDialog, LogDialog, RunningDialog } from "dialogs.slint";
 import { HistoryPage, SettingsPage } from "pages.slint";
 import { ExplorePage } from "explore.slint";
+import { ImportPreviewDialog, ListEditDialog, ListPage, ListPickDialog } from "lists.slint";
 
-export { AppState, EditState, ExploreItem, ExploreState, InstallState, SettingsState, ConfirmState, RunningState, SelfUpdateState, OpsState, AppItem, HistoryItem, OpItem }
+export { AppState, EditState, ExploreItem, ExploreState, InstallState, ListEntry, ListNav, ListsState, SettingsState, ConfirmState, RunningState, SelfUpdateState, OpsState, AppItem, HistoryItem, OpItem }
 
 component Header inherits HorizontalLayout {
     padding-left: 16px;
@@ -107,31 +108,53 @@ component Sidebar inherits Rectangle {
             clicked => { AppState.page = "explore"; ExploreState.opened(); }
         }
 
-        SidebarLabel { text: "  SOURCES"; }
-        for source in AppState.sources: NavButton {
-            icon: Icons.package;
-            label: source.label;
-            badge: source.count;
-            dimmed: !source.available;
-            selected: AppState.page == source.page;
-            clicked => { AppState.page = source.page; root.navigate(); }
-        }
-        NavButton {
-            icon: Icons.branch;
-            label: "GitHub";
-            badge: AppState.count-github;
-            selected: AppState.page == "github";
-            clicked => { AppState.page = "github"; root.navigate(); }
-        }
-        NavButton {
-            icon: Icons.monitor;
-            label: "No update source";
-            badge: AppState.count-local;
-            selected: AppState.page == "src-local";
-            clicked => { AppState.page = "src-local"; root.navigate(); }
-        }
+        // Sources and lists scroll when the window is short.
+        Flickable {
+            vertical-stretch: 1;
+            content-height: middle.preferred-height;
+            middle := VerticalLayout {
+                spacing: 2px;
+                alignment: start;
+                SidebarLabel { text: "  SOURCES"; }
+                for source in AppState.sources: NavButton {
+                    icon: Icons.package;
+                    label: source.label;
+                    badge: source.count;
+                    dimmed: !source.available;
+                    selected: AppState.page == source.page;
+                    clicked => { AppState.page = source.page; root.navigate(); }
+                }
+                NavButton {
+                    icon: Icons.branch;
+                    label: "GitHub";
+                    badge: AppState.count-github;
+                    selected: AppState.page == "github";
+                    clicked => { AppState.page = "github"; root.navigate(); }
+                }
+                NavButton {
+                    icon: Icons.monitor;
+                    label: "No update source";
+                    badge: AppState.count-local;
+                    selected: AppState.page == "src-local";
+                    clicked => { AppState.page = "src-local"; root.navigate(); }
+                }
 
-        Rectangle { vertical-stretch: 1; }
+                SidebarLabel { text: "  LISTS"; }
+                for list in ListsState.lists: NavButton {
+                    icon: Icons.list;
+                    label: list.name;
+                    badge: list.count;
+                    selected: AppState.page == list.page;
+                    clicked => { AppState.page = list.page; ListsState.open(list.id); }
+                }
+                NavButton {
+                    icon: Icons.plus;
+                    label: "New list";
+                    dimmed: true;
+                    clicked => { ListsState.new-list(); }
+                }
+            }
+        }
 
         if SelfUpdateState.available != "": NavButton {
             icon: Icons.download;
@@ -246,7 +269,8 @@ component Footer inherits Rectangle {
         spacing: 4px;
 
         Text {
-            text: AppState.apps.length == 1 ? "1 item" : AppState.apps.length + " items";
+            property <int> count: AppState.page.starts-with("list:") ? ListsState.entries.length : AppState.apps.length;
+            text: self.count == 1 ? "1 item" : self.count + " items";
             vertical-alignment: center;
             color: Theme.text-secondary;
             font-size: 12px;
@@ -367,7 +391,7 @@ component Footer inherits Rectangle {
 
 component ContentArea inherits Rectangle {
     callback open-menu(item: AppItem, x: length, y: length);
-    property <bool> app-page: AppState.page != "history" && AppState.page != "settings" && AppState.page != "explore";
+    property <bool> app-page: AppState.page != "history" && AppState.page != "settings" && AppState.page != "explore" && !AppState.page.starts-with("list:");
     border-radius: Theme.radius;
     background: Theme.surface;
     border-width: 1px;
@@ -388,6 +412,7 @@ component ContentArea inherits Rectangle {
         open-menu(a, x, y) => { root.open-menu(a, x, y); }
     }
     if AppState.page == "explore": ExplorePage { }
+    if AppState.page.starts-with("list:"): ListPage { }
     if AppState.page == "history": HistoryPage { }
     if AppState.page == "settings": SettingsPage { }
 }
@@ -441,7 +466,7 @@ export component MainWindow inherits Window {
                 open-menu(item, x, y) => {
                     AppState.menu-app = item;
                     root.menu-x = min(x - 190px, root.width - 236px);
-                    root.menu-y = min(y + 2px, root.height - 250px);
+                    root.menu-y = min(y + 2px, root.height - 290px);
                     app-menu.show();
                 }
             }
@@ -498,6 +523,11 @@ export component MainWindow inherits Window {
                     text: "Edit entry…";
                     clicked => { AppState.edit(AppState.menu-app.id); }
                 }
+                MenuRow {
+                    icon: Icons.list;
+                    text: "Add to list…";
+                    clicked => { ListsState.add-app(AppState.menu-app.id); }
+                }
                 if AppState.menu-app.location != "": MenuRow {
                     icon: AppState.menu-app.source == "GitHub" ? Icons.link : Icons.folder;
                     text: AppState.menu-app.location.starts-with("http") ? "Open GitHub page" : "Open install folder";
@@ -513,7 +543,7 @@ export component MainWindow inherits Window {
                 MenuRow {
                     icon: Icons.trash;
                     danger: true;
-                    text: AppState.menu-app.custom ? "Remove from list" : "Uninstall…";
+                    text: AppState.menu-app.custom ? "Stop tracking" : "Uninstall…";
                     clicked => { AppState.uninstall(AppState.menu-app.id); }
                 }
             }
@@ -629,6 +659,9 @@ export component MainWindow inherits Window {
     }
 
     if InstallState.open: InstallDialog { }
+    if ListsState.edit-open: ListEditDialog { }
+    if ListsState.preview-open: ImportPreviewDialog { }
+    if ListsState.pick-open: ListPickDialog { }
     if EditState.open: EditDialog { }
     if ConfirmState.open: ConfirmDialog { }
     if RunningState.open: RunningDialog { }

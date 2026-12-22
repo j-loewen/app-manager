@@ -14,6 +14,7 @@ use crate::npm::Npm;
 use crate::ops::{self, OpKind, Operation, Ops, Retry};
 
 mod github_install;
+mod lists;
 use crate::pip::Pip;
 use crate::running::{self, RunningApp};
 use crate::scoop::Scoop;
@@ -27,7 +28,10 @@ use am_core::{
     GithubBinding, Override, Package, ResolvedApp, SourceKind, UpdatePolicy, UpdateTarget, VersionDetection,
 };
 use anyhow::Context;
-pub use github_install::{InstallPreview, best_new_entry};
+pub use github_install::{
+    InstallAs, InstallChoice, InstallPreview, best_new_entry, default_portable_folder, list_choice, plan_install,
+};
+pub use lists::{folder_vars, list_app_for};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -56,6 +60,8 @@ pub enum Event {
     Icons(HashMap<String, std::path::PathBuf>),
     /// The operations queue changed (the whole list each time).
     Operations(Vec<Operation>),
+    /// The lists of apps changed (all of them each time).
+    Lists(Vec<am_core::lists::AppList>),
 }
 
 #[derive(Clone, Debug)]
@@ -307,6 +313,7 @@ impl Engine {
         }
         self.resolve_all();
         self.emit_history();
+        self.emit_lists();
         self.load_icons();
     }
 

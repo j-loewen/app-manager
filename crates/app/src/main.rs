@@ -6,6 +6,7 @@ mod edit;
 mod explore_ui;
 mod install_dialog;
 mod instance;
+mod lists_ui;
 mod notify;
 mod updater;
 mod view;
@@ -212,6 +213,7 @@ fn handle_event(ui: &MainWindow, event: Event) {
             with_ui(|u| u.apps = apps);
             rebuild(ui);
             explore_ui::refresh(ui);
+            lists_ui::refresh(ui);
         }
         Event::Progress { fingerprint: Some(fp), message, fraction } => {
             with_ui(|u| u.busy.insert(fp.clone(), (message, fraction.unwrap_or(-1.0))));
@@ -277,7 +279,9 @@ fn handle_event(ui: &MainWindow, event: Event) {
             os.set_failed(list.iter().any(|o| o.state == OpState::Failed));
             with_ui(|u| u.ops = list);
             explore_ui::refresh(ui);
+            lists_ui::refresh(ui);
         }
+        Event::Lists(lists) => lists_ui::set_lists(ui, lists),
         Event::Icons(files) => {
             with_ui(|u| {
                 let mut loaded = HashMap::new();
@@ -619,6 +623,7 @@ fn main() -> anyhow::Result<()> {
     wire_ops(&ui, &engine, &rt);
     install_dialog::wire(&ui, &engine, &rt);
     explore_ui::wire(&ui, &engine, &rt);
+    lists_ui::wire(&ui, &engine, &rt);
     wire_desktop(&ui, &engine, &rt, instance.as_mut());
     updater::init(&ui, &engine, &rt, background);
     ui.global::<ConfirmState>().on_accepted(|| {
@@ -893,9 +898,9 @@ fn wire_app_state(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Ha
             cs.set_text(format!("App Manager deletes its folder{dir} and its shortcuts.").into());
             cs.set_action("Uninstall".into());
         } else if custom {
-            cs.set_title(format!("Remove {} from the list?", app.name).into());
-            cs.set_text("App Manager stops tracking it. Files that were installed stay where they are.".into());
-            cs.set_action("Remove".into());
+            cs.set_title(format!("Stop tracking {}?", app.name).into());
+            cs.set_text("App Manager forgets it. Files that were installed stay where they are.".into());
+            cs.set_action("Stop tracking".into());
         } else {
             let how = match &app.target {
                 UpdateTarget::WinGet { id, detected: true } => format!("WinGet uninstalls {id} silently."),
@@ -1222,6 +1227,10 @@ fn wire_ops(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) 
             Retry::InstallGithub(request) => {
                 let eng = eng.clone();
                 h.spawn(async move { eng.install_github_app(request).await });
+            }
+            Retry::InstallListApp(app) => {
+                let eng = eng.clone();
+                h.spawn(async move { eng.install_list(vec![app]).await });
             }
         }
     });

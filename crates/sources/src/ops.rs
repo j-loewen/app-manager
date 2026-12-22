@@ -52,10 +52,21 @@ impl OpState {
 /// What to run again when the user presses Retry.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Retry {
-    Update { fingerprint: String },
-    Uninstall { fingerprint: String },
-    Install { kind: SourceKind, id: String, name: String, options: InstallOptions },
+    Update {
+        fingerprint: String,
+    },
+    Uninstall {
+        fingerprint: String,
+    },
+    Install {
+        kind: SourceKind,
+        id: String,
+        name: String,
+        options: InstallOptions,
+    },
     InstallGithub(GithubInstall),
+    /// A GitHub app of a list whose release could not be looked up.
+    InstallListApp(am_core::lists::ListApp),
 }
 
 /// An app to install from GitHub, as the install dialog set it up: the

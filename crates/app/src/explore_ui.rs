@@ -66,7 +66,7 @@ pub fn stars_text(stars: u64) -> String {
     }
 }
 
-fn state_of(apps: &[ResolvedApp], ops: &[Operation], key: &str) -> (i32, Option<String>) {
+pub(crate) fn state_of(apps: &[ResolvedApp], ops: &[Operation], key: &str) -> (i32, Option<String>) {
     let (state, fp) = installed_state(apps, key);
     let installing = |k: &str| ops.iter().any(|o| o.key == k && o.state.is_active());
     let busy = installing(&op_key(key)) || fp.as_deref().is_some_and(installing);

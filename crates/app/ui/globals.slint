@@ -181,6 +181,78 @@ export global EditState {
     callback browse-exe();
 }
 
+/// A list in the sidebar.
+export struct ListNav {
+    id: int,
+    name: string,
+    count: int,
+    /// `list:<id>`
+    page: string,
+}
+
+/// An app of a list, with whether it is installed.
+export struct ListEntry {
+    key: string,
+    name: string,
+    /// "WinGet · Git.Git" or "GitHub · owner/repo"
+    detail: string,
+    initial: string,
+    tint: color,
+    icon: image,
+    has-icon: bool,
+    /// 0 not installed, 1 installed, 2 update available, 3 installing.
+    state: int,
+}
+
+export global ListsState {
+    in property <[ListNav]> lists;
+
+    // The open list.
+    in-out property <int> current-id;
+    in-out property <string> name;
+    in-out property <string> description;
+    in-out property <[ListEntry]> entries;
+    in-out property <int> missing;
+    callback open(int);
+    callback install-all();
+    callback install-one(string);
+    callback remove(string);
+    callback export();
+    callback rename();
+    callback delete();
+
+    // New list, rename, import.
+    in-out property <bool> edit-open;
+    in-out property <bool> edit-new;
+    in-out property <string> edit-name;
+    in-out property <string> edit-description;
+    in-out property <string> edit-url;
+    in-out property <string> edit-error;
+    in-out property <bool> edit-busy;
+    callback new-list();
+    callback save-edit();
+    callback import-file();
+    callback import-url();
+
+    // What an import would add.
+    in-out property <bool> preview-open;
+    in-out property <string> preview-name;
+    in-out property <string> preview-description;
+    in-out property <[ListEntry]> preview-entries;
+    in-out property <string> preview-notes;
+    callback confirm-import();
+
+    // "Add to list…"
+    in-out property <bool> pick-open;
+    in-out property <string> pick-title;
+    in-out property <string> pick-new-name;
+    in-out property <string> pick-error;
+    callback add-app(string);
+    callback add-explore(string, string);
+    callback pick(int);
+    callback pick-new();
+}
+
 /// An app on the Explore page, from GitHub or WinGet.
 export struct ExploreItem {
     /// `github:owner/repo` or `winget:Id`.
