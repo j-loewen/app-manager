@@ -12,6 +12,8 @@ use crate::install;
 use crate::merge::{attach, merge};
 use crate::npm::Npm;
 use crate::ops::{self, OpKind, Operation, Ops, Retry};
+
+mod github_install;
 use crate::pip::Pip;
 use crate::running::{self, RunningApp};
 use crate::scoop::Scoop;
@@ -25,8 +27,9 @@ use am_core::{
     GithubBinding, Override, Package, ResolvedApp, SourceKind, UpdatePolicy, UpdateTarget, VersionDetection,
 };
 use anyhow::Context;
+pub use github_install::{InstallPreview, best_new_entry};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 #[derive(Clone, Debug)]
@@ -518,12 +521,7 @@ impl Engine {
                 source: SourceKind::GitHub,
                 source_id: repo,
                 install_location: ov.and_then(|o| match &o.binding {
-                    am_core::SourceBinding::GitHub(b) => match &b.method {
-                        am_core::InstallMethod::Zip { target_dir, .. } if !target_dir.is_empty() => {
-                            Some(target_dir.into())
-                        }
-                        _ => None,
-                    },
+                    am_core::SourceBinding::GitHub(b) => b.method.target_dir().map(PathBuf::from),
                     _ => None,
                 }),
                 ..Default::default()
@@ -1126,10 +1124,17 @@ impl Engine {
         progress: ProgressFn,
     ) -> anyhow::Result<String> {
         let Fetched { file, version } = download;
-        install::install(&file, &binding.method, &progress).await?;
+        let result = install::install_into(&file, &binding.method, &binding.install_dir, &progress).await;
         let _ = tokio::fs::remove_file(&file).await;
+        result?;
 
         let fp = app.package.fingerprint.clone();
+        if crate::arp_register::is_registered(&fp) {
+            let (key, v) = (fp.clone(), version.clone());
+            if let Err(e) = tokio::task::spawn_blocking(move || crate::arp_register::set_version(&key, &v)).await? {
+                tracing::warn!("could not update the Installed apps entry of {}: {e:#}", app.name);
+            }
+        }
         let mut ov = self.state().overrides.get(&fp).cloned().unwrap_or_default();
         ov.last_installed_version = Some(version.clone());
         self.db().set_override(&fp, &ov)?;
@@ -1155,6 +1160,9 @@ impl Engine {
         let Some(app) = app else { return };
         let progress = self.progress_fn(Some(fingerprint.clone()));
         let result = async {
+            if Engine::is_managed_portable(&app) {
+                return self.remove_portable(&app, &progress).await;
+            }
             if fingerprint.starts_with("github:") {
                 self.db().remove_custom_entry(&fingerprint)?;
                 return anyhow::Ok(());

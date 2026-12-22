@@ -6,7 +6,7 @@
 //! its MSIX package folder, or — only when no folder is known — when the
 //! executable is named like the app (`ProtonPass.exe` for "Proton Pass").
 
-use am_core::{InstallMethod, ResolvedApp, UpdateTarget};
+use am_core::{ResolvedApp, UpdateTarget};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -145,16 +145,17 @@ pub fn app_dirs(app: &ResolvedApp) -> Vec<PathBuf> {
     {
         dirs.push(parent.to_path_buf());
     }
-    for cmd in [&p.quiet_uninstall_command, &p.uninstall_command].into_iter().flatten() {
+    // Apps App Manager registered are uninstalled by App Manager itself.
+    let own_uninstaller = crate::arp_register::is_registered(&p.fingerprint);
+    for cmd in [&p.quiet_uninstall_command, &p.uninstall_command].into_iter().flatten().filter(|_| !own_uninstaller) {
         if let Some(parent) = command_exe(cmd).as_deref().and_then(Path::parent) {
             dirs.push(parent.to_path_buf());
         }
     }
     if let UpdateTarget::GitHub(b) = &app.target
-        && let InstallMethod::Zip { target_dir, .. } = &b.method
-        && !target_dir.trim().is_empty()
+        && let Some(target_dir) = b.method.target_dir()
     {
-        dirs.push(PathBuf::from(target_dir.trim()));
+        dirs.push(PathBuf::from(target_dir));
     }
     // Scoop's `apps\<name>\current` is a junction to the version folder,
     // and processes report the resolved path.
@@ -349,7 +350,7 @@ async fn reopen_msix(folder: &str) -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use am_core::identity::resolve;
-    use am_core::{GithubBinding, Override, Package, SourceBinding, SourceKind};
+    use am_core::{GithubBinding, InstallMethod, Override, Package, SourceBinding, SourceKind};
 
     fn proc(pid: u32, parent: Option<u32>, exe: &str) -> ProcInfo {
         // Split on `\` by hand: these Windows paths are also tested on Linux.

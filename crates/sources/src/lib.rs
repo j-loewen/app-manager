@@ -2,6 +2,8 @@
 
 #[cfg(windows)]
 pub mod arp;
+pub mod arp_register;
+pub mod asset_pick;
 pub mod cargo;
 pub mod chocolatey;
 pub mod engine;
@@ -17,6 +19,7 @@ pub mod process;
 pub mod running;
 pub mod scoop;
 pub mod self_update;
+pub mod shortcut;
 pub mod winget;
 
 pub use engine::{Engine, Event, UpdateOptions};

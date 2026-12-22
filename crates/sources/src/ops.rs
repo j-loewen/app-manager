@@ -6,8 +6,8 @@
 //! run one at a time (the engine holds one lock for them), so "queued" means
 //! waiting for that lock.
 
-use am_core::SourceKind;
 use am_core::source::InstallOptions;
+use am_core::{GithubBinding, SourceKind, UpdatePolicy};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -55,6 +55,16 @@ pub enum Retry {
     Update { fingerprint: String },
     Uninstall { fingerprint: String },
     Install { kind: SourceKind, id: String, name: String, options: InstallOptions },
+    InstallGithub(GithubInstall),
+}
+
+/// An app to install from GitHub, as the install dialog set it up: the
+/// binding carries the asset pattern, method, folder and shortcut choices.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GithubInstall {
+    pub name: String,
+    pub binding: GithubBinding,
+    pub policy: UpdatePolicy,
 }
 
 #[derive(Clone, Debug)]
