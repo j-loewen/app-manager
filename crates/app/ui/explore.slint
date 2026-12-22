@@ -1,0 +1,298 @@
+import { Button, LineEdit, ScrollView, Spinner } from "std-widgets.slint";
+import { ExploreItem, ExploreState, Icons, Theme } from "globals.slint";
+import { Avatar, IconButton } from "controls.slint";
+
+/// The button of an Explore entry, by its state.
+component StateButton inherits HorizontalLayout {
+    in property <ExploreItem> item;
+    if item.state == 0: Button {
+        text: "Install";
+        icon: Icons.download;
+        colorize-icon: true;
+        primary: true;
+        clicked => { ExploreState.install(item.key); }
+    }
+    if item.state == 1: Button {
+        text: "Installed";
+        icon: Icons.check;
+        colorize-icon: true;
+        enabled: false;
+    }
+    if item.state == 2: Button {
+        text: "Update";
+        icon: Icons.download;
+        colorize-icon: true;
+        primary: true;
+        clicked => { ExploreState.install(item.key); }
+    }
+    if item.state == 3: Button {
+        text: "Installing…";
+        enabled: false;
+    }
+}
+
+component CategoryChip inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked();
+    height: 28px;
+    width: label.preferred-width + 24px;
+    border-radius: 14px;
+    background: selected ? Theme.accent : touch.has-hover ? Theme.hover : transparent;
+    border-width: selected ? 0px : 1px;
+    border-color: Theme.stroke;
+    label := Text {
+        text: root.text;
+        color: selected ? white : Theme.text-secondary;
+        font-size: 12px;
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component ExploreCard inherits Rectangle {
+    in property <ExploreItem> item;
+    border-radius: Theme.radius;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: item.state == 2 ? Theme.accent : Theme.stroke;
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 10px;
+            Avatar {
+                letter: item.initial;
+                tint: item.tint;
+                icon: item.icon;
+                has-icon: item.has-icon;
+                size: 40px;
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Text {
+                    text: item.name;
+                    font-weight: 600;
+                    font-size: 14px;
+                    overflow: elide;
+                }
+                Text {
+                    text: item.owner;
+                    color: Theme.text-tertiary;
+                    font-size: 12px;
+                    overflow: elide;
+                }
+            }
+            VerticalLayout {
+                alignment: start;
+                IconButton {
+                    icon: Icons.link;
+                    tooltip: "Open the GitHub page";
+                    clicked => { ExploreState.open-page(item.url); }
+                }
+            }
+        }
+        Text {
+            text: item.description;
+            color: Theme.text-secondary;
+            font-size: 12px;
+            wrap: word-wrap;
+            overflow: elide;
+            height: 34px;
+            vertical-alignment: top;
+        }
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            spacing: 6px;
+            if item.stars != "": HorizontalLayout {
+                spacing: 3px;
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        source: Icons.star;
+                        width: 14px;
+                        height: 14px;
+                        colorize: Theme.text-tertiary;
+                    }
+                }
+                Text {
+                    text: item.stars;
+                    color: Theme.text-tertiary;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+            }
+            Text {
+                text: item.meta;
+                color: Theme.text-tertiary;
+                font-size: 12px;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            StateButton { item: root.item; }
+        }
+    }
+}
+
+component WingetRow inherits Rectangle {
+    in property <ExploreItem> item;
+    height: 52px;
+    HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 4px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Avatar {
+                letter: item.initial;
+                tint: item.tint;
+                icon: item.icon;
+                has-icon: item.has-icon;
+                size: 32px;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text {
+                text: item.name;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: item.owner;
+                color: Theme.text-tertiary;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        Text {
+            text: item.meta;
+            color: Theme.text-secondary;
+            vertical-alignment: center;
+            width: 140px;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            StateButton { item: root.item; }
+        }
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.stroke;
+    }
+}
+
+component SectionHeading inherits HorizontalLayout {
+    in property <string> text;
+    in property <bool> busy;
+    spacing: 8px;
+    height: 28px;
+    Text {
+        text: root.text;
+        font-size: 15px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    if busy: Spinner {
+        indeterminate: true;
+        width: 18px;
+        height: 18px;
+        y: 5px;
+    }
+    Rectangle { horizontal-stretch: 1; }
+}
+
+component ExploreGrid inherits Rectangle {
+    in property <[ExploreItem]> items;
+    property <length> gap: 10px;
+    property <length> min-w: 280px;
+    property <length> cell-h: 152px;
+    property <int> cols: max(1, floor((self.width + gap) / (min-w + gap)));
+    property <length> cell-w: (self.width - (cols - 1) * gap) / cols;
+    height: ceil(items.length / cols) * (cell-h + gap);
+
+    for item[i] in items: ExploreCard {
+        x: mod(i, cols) * (cell-w + gap);
+        y: floor(i / cols) * (cell-h + gap);
+        width: cell-w;
+        height: cell-h;
+        item: item;
+    }
+}
+
+export component ExplorePage inherits VerticalLayout {
+    padding: 14px;
+    spacing: 10px;
+
+    HorizontalLayout {
+        spacing: 8px;
+        LineEdit {
+            text <=> ExploreState.text;
+            placeholder-text: "Search GitHub and WinGet for apps";
+            accepted => { ExploreState.search(); }
+        }
+        Button {
+            text: "Search";
+            icon: Icons.search;
+            colorize-icon: true;
+            enabled: !ExploreState.busy;
+            clicked => { ExploreState.search(); }
+        }
+    }
+
+    Flickable {
+        height: 28px;
+        viewport-width: chips.preferred-width;
+        chips := HorizontalLayout {
+            spacing: 6px;
+            for label[i] in ExploreState.categories: CategoryChip {
+                text: label;
+                selected: ExploreState.text == "" && ExploreState.category == i;
+                clicked => { ExploreState.pick-category(i); }
+            }
+        }
+    }
+
+    if ExploreState.note != "": Text {
+        text: ExploreState.note;
+        color: ExploreState.note-error ? Theme.danger : Theme.text-tertiary;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+
+    ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            padding-right: 12px;
+            spacing: 8px;
+            alignment: start;
+
+            if ExploreState.winget-for != "": SectionHeading {
+                text: "WinGet";
+                busy: ExploreState.winget-busy;
+            }
+            if ExploreState.winget-for != "" && !ExploreState.winget-busy && ExploreState.winget.length == 0: Text {
+                text: "WinGet found nothing for \"" + ExploreState.winget-for + "\".";
+                color: Theme.text-tertiary;
+            }
+            for item in ExploreState.winget: WingetRow { item: item; }
+
+            SectionHeading {
+                text: ExploreState.heading;
+                busy: ExploreState.busy;
+            }
+            if !ExploreState.busy && ExploreState.items.length == 0 && !ExploreState.note-error: Text {
+                text: "No apps found.";
+                color: Theme.text-tertiary;
+            }
+            ExploreGrid { items: ExploreState.items; }
+        }
+    }
+}

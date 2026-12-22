@@ -191,7 +191,13 @@ pub fn search_hits(table: &table::Table, query: &str) -> Vec<SearchHit> {
             Some((rank, SearchHit { id, name, version, source }))
         })
         .collect();
-    hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase())));
+    // Within a rank, the shorter name is the closer match ("Notepad++"
+    // before "Notepad DOT Qt").
+    hits.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.name.chars().count().cmp(&b.1.name.chars().count()))
+            .then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()))
+    });
     hits.into_iter().map(|(_, h)| h).collect()
 }
 
@@ -354,7 +360,8 @@ mod tests {
         assert_eq!(hits[0].version, "8.8");
 
         let hits = search_hits(&table::parse(&out), "notepad");
-        assert_eq!(hits[0].name, "Notepad Next", "name prefix beats tag matches");
+        let names: Vec<&str> = hits.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(names, ["Notepad++", "Notepad Next", "AkelPad"], "name prefixes, shorter first, then tags");
     }
 
     #[test]

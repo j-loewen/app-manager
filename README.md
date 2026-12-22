@@ -48,6 +48,18 @@ Data lives in `%LOCALAPPDATA%\AppManager\data` (database, logs) and `%APPDATA%\A
   - Uninstalling deletes the folder, the shortcuts and the entry. If the app is running, App Manager asks you to close it first.
 - An `.exe` that turns out to be an installer is run as one, into the chosen folder.
 
+## Explore
+
+**Explore** in the sidebar finds Windows apps on GitHub, ranked by stars.
+
+- **Shelves:** "Popular" covers repos with the `windows` topic. "Recently released" and topic shelves (Productivity, Utilities, Developer tools, Customization, Tweaks, Privacy, Security, Audio, Video, Games) narrow it down.
+- **Search:** typing searches GitHub and WinGet at once. WinGet results get their own section and install through WinGet.
+- **With a GitHub token** (Settings), one GraphQL search also returns each repo's latest release. Repos without a download for this PC are left out.
+- **Without a token**, the REST search is used (10 searches a minute). Downloads are checked when you press Install, which opens the install dialog for the repo.
+- **Spam filter:** results leave out repos younger than 90 days and repos whose name or description reads like a piracy lure (crack, keygen, activator, "free download"…). Fake "pro" versions of paid apps with bought stars are common in GitHub search.
+- Results are cached for 6 hours in `%LOCALAPPDATA%\AppManager\cache\explore`. If GitHub's limit is reached, the last result is shown together with the time the limit resets.
+- Apps that are already installed show **Installed**, or **Update** when an update is waiting.
+
 ## Scoop and Chocolatey
 
 Both are found automatically and can be turned off in Settings.

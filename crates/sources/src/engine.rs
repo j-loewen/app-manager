@@ -1258,6 +1258,18 @@ impl Engine {
         self.refresh_locked().await;
     }
 
+    /// Searches GitHub for Windows apps: a shelf of `explore::CATEGORIES`,
+    /// or the typed text.
+    pub async fn explore(&self, category: usize, text: &str) -> anyhow::Result<crate::explore::ExploreResult> {
+        let shelf = crate::explore::CATEGORIES.get(category).unwrap_or(&crate::explore::CATEGORIES[0]);
+        crate::explore::search(&self.github, &self.paths.cache_dir, shelf, text).await
+    }
+
+    /// The avatar image of a GitHub owner, downloaded once.
+    pub async fn explore_avatar(&self, owner: &str, url: &str) -> Option<PathBuf> {
+        crate::explore::avatar(&self.github, &self.paths.cache_dir, owner, url).await
+    }
+
     /// Searches WinGet for packages to install.
     pub async fn search_winget(&self, query: &str) -> anyhow::Result<Vec<SearchHit>> {
         self.winget.search(query).await
