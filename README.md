@@ -36,6 +36,7 @@ Data lives in `%LOCALAPPDATA%\AppManager\data` (database, logs) and `%APPDATA%\A
 - Asset pattern: a glob such as `magpie-*-setup.exe`, or `re:` + regex. Left empty, the asset is picked by install type and CPU architecture.
 - Downloads are checked against `SHA256SUMS`, `checksums.txt` or `<asset>.sha256` when the release has one.
 - A GitHub token (Settings) raises the API limit from 60 to 5000 requests per hour. It is optional: without one, your own GitHub apps are still added and updated.
+- **Where the token is kept:** in Windows Credential Manager (a generic credential named `AppManager/github`), not in `settings.toml`. A token left in the settings file by an older version is moved there at the next start.
 - **Settings → Sources → GitHub** turns GitHub off. Then:
   - links to repos are kept, but the apps update through their other source (or not at all);
   - apps added only from GitHub are hidden;
@@ -85,6 +86,16 @@ Lists collect apps you want together, for example for a new PC. They are in the 
   ]
 }
 ```
+
+## Your corrections
+
+**Settings → Your corrections** exports every edited entry and added GitHub app to a JSON file, for a backup or another PC.
+
+**Import…** shows first what the file would change:
+- Each app is marked **New**, **Changed** (with the old and new values) or **Already the same**.
+- Only the checked apps are imported.
+- Entries whose version check runs a command are marked with a warning and are not checked by default, because importing them makes App Manager run that command.
+- Corrections that already exist keep this PC's "last installed version".
 
 ## Scoop and Chocolatey
 

@@ -303,7 +303,7 @@ export component SettingsPage inherits ScrollView {
                 }
             }
             if SettingsState.github-enabled: Hint {
-                text: "Without a token you can add your own GitHub apps and keep them updated; GitHub allows 60 checks per hour. A token also lets Explore browse GitHub apps, and raises the limit to 5000. A fine-grained token with no permissions is enough; it gives access to your private repos when granted.";
+                text: "Without a token you can add your own GitHub apps and keep them updated; GitHub allows 60 checks per hour. A token also lets Explore browse GitHub apps, and raises the limit to 5000. A fine-grained token with no permissions is enough; it gives access to your private repos when granted. The token is kept in Windows Credential Manager, not in the settings file.";
             }
         }
 

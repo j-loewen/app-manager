@@ -3,6 +3,7 @@
 //! managers happens here; see the `am-sources` crate for that.
 
 pub mod db;
+pub mod fixes;
 pub mod identity;
 pub mod lists;
 pub mod model;

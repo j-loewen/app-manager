@@ -32,7 +32,7 @@ pub use github_install::{
     InstallAs, InstallChoice, InstallPreview, best_new_entry, default_portable_folder, list_choice, plan_install,
 };
 pub use lists::{folder_vars, list_app_for};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -185,6 +185,30 @@ fn expand_env(path: &str) -> String {
     re.replace_all(path, |c: &regex::Captures| std::env::var(&c[1]).unwrap_or_else(|_| c[0].to_string())).into_owned()
 }
 
+/// Loads the GitHub token from Windows Credential Manager. A token still in
+/// settings.toml (App Manager 0.2 kept it there) is moved to it.
+fn load_token(paths: &AppPaths, mut settings: Settings) -> Settings {
+    if !crate::credential::SUPPORTED {
+        return settings;
+    }
+    let target = paths.credential_target("github");
+    if settings.github_token.is_empty() {
+        settings.github_token = crate::credential::read(&target).unwrap_or_default();
+        return settings;
+    }
+    match crate::credential::write(&target, &settings.github_token) {
+        Ok(()) => {
+            let on_disk = Settings { github_token: String::new(), ..settings.clone() };
+            match on_disk.save(&paths.settings_file()) {
+                Ok(()) => tracing::info!("moved the GitHub token to Windows Credential Manager"),
+                Err(e) => tracing::warn!("could not remove the GitHub token from the settings file: {e:#}"),
+            }
+        }
+        Err(e) => tracing::warn!("GitHub token stays in the settings file: {e:#}"),
+    }
+    settings
+}
+
 pub fn custom_fingerprint(binding: &GithubBinding) -> Option<String> {
     let (owner, repo) = binding.owner_repo()?;
     Some(format!("github:{}/{}", owner.to_lowercase(), repo.to_lowercase()))
@@ -193,6 +217,7 @@ pub fn custom_fingerprint(binding: &GithubBinding) -> Option<String> {
 impl Engine {
     pub fn new(paths: AppPaths, settings: Settings, sink: EventSink) -> anyhow::Result<Arc<Engine>> {
         let db = Db::open(&paths.database_file()).context("could not open the database")?;
+        let settings = load_token(&paths, settings);
         let github = GithubClient::new(&settings.github_token)?;
         Ok(Arc::new(Engine {
             paths,
@@ -286,7 +311,15 @@ impl Engine {
 
     pub fn save_settings(&self, settings: Settings) {
         self.github.set_token(&settings.github_token);
-        if let Err(e) = settings.save(&self.paths.settings_file()) {
+        // On Windows the token goes to Credential Manager, not the file.
+        let mut on_disk = settings.clone();
+        if crate::credential::SUPPORTED {
+            match crate::credential::write(&self.paths.credential_target("github"), &settings.github_token) {
+                Ok(()) => on_disk.github_token.clear(),
+                Err(e) => self.notice(true, format!("GitHub token: {e:#}. It is kept in the settings file.")),
+            }
+        }
+        if let Err(e) = on_disk.save(&self.paths.settings_file()) {
             self.notice(true, format!("Could not save settings: {e:#}"));
         }
         *self.settings.write().expect("settings lock") = settings;
@@ -1427,10 +1460,37 @@ impl Engine {
         Ok(())
     }
 
-    pub async fn import(self: &Arc<Self>, path: &Path) -> anyhow::Result<usize> {
+    /// Reads a fixes file and compares it with the stored corrections;
+    /// nothing is imported yet.
+    pub fn preview_import(&self, path: &Path) -> anyhow::Result<(Export, Vec<am_core::fixes::FixChange>)> {
+        let size = std::fs::metadata(path)?.len();
+        anyhow::ensure!(size <= am_core::fixes::MAX_FILE_BYTES, "the file is too large for an App Manager export");
         let data: Export =
             serde_json::from_str(&std::fs::read_to_string(path)?).context("not an App Manager export file")?;
-        let n = self.db().import(&data)?;
+        let (overrides, custom) = {
+            let db = self.db();
+            (db.overrides()?, db.custom_entries()?)
+        };
+        let apps = self.apps();
+        let name_of = |fp: &str| apps.iter().find(|a| a.package.fingerprint == fp).map(|a| a.package.name.clone());
+        let plan = am_core::fixes::plan(&overrides, &custom, &data, name_of);
+        Ok((data, plan))
+    }
+
+    /// Imports the chosen apps of a fixes file and checks them again.
+    pub async fn import_fixes(self: &Arc<Self>, data: Export, chosen: HashSet<String>) -> anyhow::Result<usize> {
+        let part = {
+            let mut db = self.db();
+            let part = am_core::fixes::select(&data, &chosen, &db.overrides()?);
+            db.import(&part)?;
+            part
+        };
+        let n = part
+            .overrides
+            .keys()
+            .chain(part.custom_entries.iter().map(|e| &e.fingerprint))
+            .collect::<HashSet<_>>()
+            .len();
         self.refresh().await;
         Ok(n)
     }
@@ -1467,6 +1527,29 @@ pub(crate) async fn join_all<F: std::future::Future>(futures: Vec<F>) -> Vec<F::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn token_moves_from_the_settings_file_to_credential_manager() {
+        let home = std::env::temp_dir().join(format!("am-token-{}", std::process::id()));
+        let paths =
+            AppPaths { config_dir: home.join("config"), data_dir: home.join("data"), cache_dir: home.join("cache") };
+        std::fs::create_dir_all(&paths.config_dir).unwrap();
+        let target = paths.credential_target("github");
+        assert!(target.starts_with("AppManager/github@"), "a test profile never uses the real name: {target}");
+
+        let old = Settings { github_token: "ghp_old".into(), ..Default::default() };
+        old.save(&paths.settings_file()).unwrap();
+        let loaded = load_token(&paths, Settings::load(&paths.settings_file()));
+        assert_eq!(loaded.github_token, "ghp_old");
+        assert_eq!(Settings::load(&paths.settings_file()).github_token, "", "removed from the file");
+        assert_eq!(crate::credential::read(&target).as_deref(), Some("ghp_old"));
+        // Next start: read back from Credential Manager.
+        assert_eq!(load_token(&paths, Settings::load(&paths.settings_file())).github_token, "ghp_old");
+
+        crate::credential::write(&target, "").unwrap();
+        let _ = std::fs::remove_dir_all(home);
+    }
 
     #[test]
     fn github_links_are_ignored_while_github_is_off() {

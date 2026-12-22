@@ -38,6 +38,15 @@ impl AppPaths {
         Ok(paths)
     }
 
+    /// The Credential Manager name of a secret (`AppManager/github`). Any
+    /// profile but the real one (tests, `APP_MANAGER_HOME`) gets its own
+    /// name, so it never reads or replaces the real secret.
+    pub fn credential_target(&self, name: &str) -> String {
+        let real =
+            directories::ProjectDirs::from("", "", "AppManager").is_some_and(|d| d.config_dir() == self.config_dir);
+        if real { format!("AppManager/{name}") } else { format!("AppManager/{name}@{}", self.config_dir.display()) }
+    }
+
     pub fn settings_file(&self) -> PathBuf {
         self.config_dir.join("settings.toml")
     }
