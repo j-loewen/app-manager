@@ -198,6 +198,25 @@ pub fn list_choice(
     })
 }
 
+/// [`Engine::is_self`] for a given exe path.
+pub fn is_self_at(app: &ResolvedApp, exe: &Path) -> bool {
+    let UpdateTarget::GitHub(binding) = &app.target else { return false };
+    let own = format!("{}/{}", crate::self_update::OWNER, crate::self_update::REPO);
+    if !binding.repo.trim().eq_ignore_ascii_case(&own) {
+        return false;
+    }
+    let folders: Vec<std::path::PathBuf> = [binding.method.target_dir(), Some(binding.install_dir.trim())]
+        .into_iter()
+        .flatten()
+        .filter(|d| !d.is_empty())
+        .map(|d| std::path::PathBuf::from(expand_env(d)))
+        .chain(app.package.install_location.clone())
+        .collect();
+    let lower = |p: &Path| p.to_string_lossy().to_lowercase().replace('/', "\\").trim_end_matches('\\').to_string();
+    let exe = lower(exe);
+    folders.is_empty() || folders.iter().any(|d| exe.starts_with(&format!("{}\\", lower(d))))
+}
+
 /// Of the registry entries that appeared during an install, the one that
 /// belongs to the app: the best name match, or the only new entry.
 pub fn best_new_entry(new: &[Package], name: &str, repo: &str) -> Option<String> {
@@ -447,6 +466,14 @@ impl Engine {
         }
     }
 
+    /// Whether this entry is the running App Manager: its repo, in the
+    /// folder this program runs from (or no folder is known). Such an entry
+    /// is updated by the self-update, never by replacing its folder.
+    pub fn is_self(app: &ResolvedApp) -> bool {
+        let Ok(exe) = std::env::current_exe() else { return false };
+        is_self_at(app, &exe)
+    }
+
     /// Whether App Manager installed this app's files itself (so it removes
     /// them itself instead of running an uninstaller).
     pub fn is_managed_portable(app: &ResolvedApp) -> bool {
@@ -534,6 +561,34 @@ mod tests {
             },
             candidates,
         }
+    }
+
+    #[test]
+    fn the_running_app_manager_is_recognised() {
+        use am_core::{GithubBinding, Override, Package, SourceBinding, SourceKind};
+        let base = std::env::temp_dir().join("Programs");
+        let exe = base.join("app-manager").join("app-manager.exe");
+        let app = |repo: &str, method: InstallMethod| {
+            let binding = GithubBinding { repo: repo.into(), method, ..Default::default() };
+            let ov = Override { binding: SourceBinding::GitHub(binding), ..Default::default() };
+            let p = Package {
+                fingerprint: "custom:x".into(),
+                name: "App Manager".into(),
+                source: SourceKind::GitHub,
+                ..Default::default()
+            };
+            am_core::identity::resolve(&p, &ov, None, None, false)
+        };
+        let zip = |dir: &std::path::Path| InstallMethod::Zip { target_dir: dir.display().to_string(), keep: vec![] };
+
+        // Its own folder (any case), and no folder known: the running copy.
+        assert!(is_self_at(&app("j-loewen/app-manager", zip(&base.join("app-manager"))), &exe));
+        assert!(is_self_at(&app("J-Loewen/App-Manager", zip(&base.join("APP-MANAGER"))), &exe));
+        assert!(is_self_at(&app("j-loewen/app-manager", InstallMethod::Exe { args: String::new() }), &exe));
+        // Another copy, a folder that only starts alike, another repo: not.
+        assert!(!is_self_at(&app("j-loewen/app-manager", zip(&base.join("other"))), &exe));
+        assert!(!is_self_at(&app("j-loewen/app-manager", zip(&base.join("app-man"))), &exe));
+        assert!(!is_self_at(&app("j-loewen/magpie", zip(&base.join("app-manager"))), &exe));
     }
 
     #[test]

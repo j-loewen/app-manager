@@ -178,6 +178,8 @@ pub struct Engine {
     /// When the operations list was last sent, to limit progress updates.
     ops_sent: Mutex<std::time::Instant>,
     sink: EventSink,
+    /// The running App Manager's version, for its own entry in the list.
+    own_version: RwLock<String>,
 }
 
 /// Key under which the latest version of a target is cached; `None` when
@@ -268,6 +270,7 @@ impl Engine {
             ops: Ops::default(),
             ops_sent: Mutex::new(std::time::Instant::now()),
             sink,
+            own_version: RwLock::new(env!("CARGO_PKG_VERSION").to_string()),
         });
         engine.apply_source_options(&engine.settings());
         Ok(engine)
@@ -373,6 +376,17 @@ impl Engine {
         self.choco.set_prereleases(settings.chocolatey_prereleases);
     }
 
+    /// The running App Manager's version (a test build can pretend to be
+    /// older); its own entry in the list shows it.
+    pub fn set_own_version(&self, version: &str) {
+        *self.own_version.write().expect("version lock") = version.to_string();
+        self.resolve_all();
+    }
+
+    fn own_version(&self) -> String {
+        self.own_version.read().expect("version lock").clone()
+    }
+
     /// The GitHub client (App Manager's own updates use it too).
     pub fn github(&self) -> &GithubClient {
         &self.github
@@ -444,7 +458,13 @@ impl Engine {
                     };
                     let available = lookup.clone().and_then(|r| r.ok().flatten());
                     let auto = settings.auto_install(target.kind());
-                    let mut app = identity::resolve(p, &ov, installed, available, auto);
+                    let mut app = identity::resolve(p, &ov, installed, available.clone(), auto);
+                    // App Manager's own entry: the running version, whatever
+                    // installed it (the self-update records nothing there).
+                    if Engine::is_self(&app) {
+                        let own = Some(self.own_version());
+                        app = identity::resolve(p, &ov, own, available, auto);
+                    }
                     app.check_error = match lookup {
                         Some(Err(e)) => Some(e),
                         Some(Ok(None)) if matches!(target, UpdateTarget::GitHub(_)) => Some("no release found".into()),
@@ -839,8 +859,19 @@ impl Engine {
 
     /// Updates the given apps, closing the ones listed in `options` first.
     pub async fn update_with(self: &Arc<Self>, fingerprints: Vec<String>, options: UpdateOptions) {
-        // Apps already queued or updating are not updated twice.
-        let fingerprints: Vec<String> = fingerprints.into_iter().filter(|fp| self.ops.active(fp).is_none()).collect();
+        // Apps already queued or updating are not updated twice. The running
+        // App Manager cannot replace its own files: it updates itself.
+        let fingerprints: Vec<String> = fingerprints
+            .into_iter()
+            .filter(|fp| self.ops.active(fp).is_none())
+            .filter(|fp| {
+                let own = self.app(fp).is_some_and(|a| Engine::is_self(&a));
+                if own {
+                    tracing::info!("{fp} is this App Manager: left to the self-update");
+                }
+                !own
+            })
+            .collect();
         if fingerprints.is_empty() {
             return;
         }

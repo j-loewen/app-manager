@@ -1314,6 +1314,23 @@ fn wire_settings(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Han
 
 /// Starts an update, first asking to close apps that are running.
 fn request_update(weak: &slint::Weak<MainWindow>, engine: &Arc<Engine>, rt: &tokio::runtime::Handle, fps: Vec<String>) {
+    // The running App Manager cannot replace its own files like other
+    // apps: its own entry goes to the self-update.
+    let (own, fps): (Vec<String>, Vec<String>) =
+        fps.into_iter().partition(|fp| engine.app(fp).is_some_and(|a| Engine::is_self(&a)));
+    if !own.is_empty()
+        && let Some(ui) = weak.upgrade()
+    {
+        if fps.is_empty() {
+            updater::update_self(&ui, engine, rt);
+            return;
+        }
+        show_notice(
+            &ui,
+            "App Manager was left out: it updates itself, with Update in Settings → App Manager once these updates are done.",
+            false,
+        );
+    }
     if fps.is_empty() {
         if let Some(ui) = weak.upgrade() {
             show_notice(&ui, "Everything is up to date.", false);
