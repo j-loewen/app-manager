@@ -94,7 +94,7 @@ Data lives in `%LOCALAPPDATA%\AppManager\data` (database, logs) and `%APPDATA%\A
 
 Lists collect apps you want together, for example for a new PC. They are in the sidebar under **LISTS**.
 
-- **Adding apps:** use "Add to list…" in an app's ⋯ menu, or **+** on an Explore card or WinGet result. Lists hold WinGet packages and GitHub apps. GitHub apps keep their install settings: download pattern, install type, folder and shortcuts.
+- **Adding apps:** use "Add to list…" in an app's ⋯ menu, or **+** on an Explore card or WinGet result. To add any GitHub repo without installing it, look it up in **Add GitHub app**, pick the download and settings, and press **Add to list…**. A folder left at the default is not saved, so each PC uses its own default. Lists hold WinGet packages and GitHub apps. GitHub apps keep their install settings: download pattern, install type, folder and shortcuts.
 - **List page:** shows each app as Installed, Update or Install. **Install missing** installs everything not yet installed, after one confirmation. GitHub apps without saved settings use the best download, and portable apps go to `%LOCALAPPDATA%\Programs\<App>`. Install on a single GitHub app without saved settings opens the install dialog instead.
 - **Sharing:** **Export…** saves `<name>.applist.json`. Folders are written with variables such as `%LOCALAPPDATA%`, so they work for other users. **New list** can import a file, or a URL (http or https, at most 1 MB).
 - **Imports are checked first:** a preview shows the apps before the list is added. Invalid entries are dropped. Folders are only kept under `%LOCALAPPDATA%`, `%APPDATA%`, `%USERPROFILE%` or `%PROGRAMFILES%`. Importing installs nothing.

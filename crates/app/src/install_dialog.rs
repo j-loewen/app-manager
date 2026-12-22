@@ -80,6 +80,36 @@ pub fn request(preview: &InstallPreview, choice: &Choice) -> Result<GithubInstal
     )
 }
 
+/// What the dialog shows now.
+fn current_choice(is: &InstallState, engine: &Engine) -> Choice {
+    let defaults = engine.settings().github_defaults;
+    Choice {
+        asset_index: is.get_asset_index().max(0) as usize,
+        kind: is.get_kind(),
+        exe_mode: is.get_exe_mode(),
+        name: is.get_name().to_string(),
+        folder: is.get_folder().to_string(),
+        start_menu: is.get_start_menu(),
+        desktop: is.get_desktop(),
+        register: is.get_register(),
+        auto_update: is.get_auto_update(),
+        include_prereleases: defaults.include_prereleases,
+        verify_checksums: defaults.verify_checksums,
+    }
+}
+
+/// The list entry for an install request. A portable app left in the
+/// default folder gets no folder, so each PC uses its own default.
+pub fn list_entry(req: &GithubInstall, default_folder: &str) -> Option<am_core::lists::ListApp> {
+    let mut item =
+        am_sources::engine::github_list_app(&req.name, &req.binding, &am_sources::engine::folder_vars(), true)?;
+    let folder = req.binding.method.target_dir().unwrap_or("");
+    if !folder.is_empty() && folder.eq_ignore_ascii_case(default_folder.trim()) {
+        item.folder.clear();
+    }
+    Some(item)
+}
+
 /// Opens the dialog, empty or with a repo to look up.
 pub fn open(ui: &MainWindow, repo: &str) {
     let is = ui.global::<InstallState>();
@@ -198,25 +228,31 @@ pub fn wire(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) 
     is.on_install(move || {
         let Some(ui) = weak.upgrade() else { return };
         let is = ui.global::<InstallState>();
-        let choice = Choice {
-            asset_index: is.get_asset_index().max(0) as usize,
-            kind: is.get_kind(),
-            exe_mode: is.get_exe_mode(),
-            name: is.get_name().to_string(),
-            folder: is.get_folder().to_string(),
-            start_menu: is.get_start_menu(),
-            desktop: is.get_desktop(),
-            register: is.get_register(),
-            auto_update: is.get_auto_update(),
-            include_prereleases: eng.settings().github_defaults.include_prereleases,
-            verify_checksums: eng.settings().github_defaults.verify_checksums,
-        };
+        let choice = current_choice(&is, &eng);
         let Some(result) = PREVIEW.with(|p| p.borrow().as_ref().map(|p| request(p, &choice))) else { return };
         match result {
             Ok(req) => {
                 is.set_open(false);
                 let eng = eng.clone();
                 h.spawn(async move { eng.install_github_app(req).await });
+            }
+            Err(e) => is.set_error(e.into()),
+        }
+    });
+
+    // The same choices, kept in a list instead of installed now.
+    let (eng, weak) = (engine.clone(), ui.as_weak());
+    is.on_add_to_list(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let is = ui.global::<InstallState>();
+        let choice = current_choice(&is, &eng);
+        let Some(result) = PREVIEW.with(|p| p.borrow().as_ref().map(|p| request(p, &choice))) else { return };
+        match result.and_then(|req| {
+            list_entry(&req, &is.get_portable_folder()).ok_or_else(|| "This repo name cannot go in a list.".to_string())
+        }) {
+            Ok(item) => {
+                is.set_error(SharedString::new());
+                crate::lists_ui::open_pick(&ui, item);
             }
             Err(e) => is.set_error(e.into()),
         }
@@ -294,5 +330,28 @@ mod tests {
         assert_eq!(portable.binding.method, InstallMethod::Portable { target_dir: folder("App"), exe: String::new() });
         assert!(portable.binding.portable.start_menu);
         assert_eq!(kind_index(AssetKind::PortableExe), (0, 1));
+    }
+
+    #[test]
+    fn list_entries_keep_the_choices() {
+        let p = preview("tool-v1.4.2-win-x64.zip", AssetKind::Zip);
+        let choice = Choice { kind: 3, folder: folder("Tool"), desktop: true, ..Default::default() };
+        let req = request(&p, &choice).unwrap();
+
+        // Its own folder is kept; shortcuts and the download pattern too.
+        let item = list_entry(&req, &folder("Default")).unwrap();
+        assert_eq!((item.repo.as_str(), item.name.as_str()), ("owner/tool", "tool"));
+        assert_eq!((item.asset_pattern.as_str(), item.install_as.as_str()), ("tool-*-win-x64.zip", "zip"));
+        assert!(!item.folder.is_empty());
+        assert!(!item.start_menu && item.desktop);
+
+        // The default folder is left out: each PC uses its own default.
+        assert_eq!(list_entry(&req, &folder("Tool")).unwrap().folder, "");
+
+        // An installer keeps a chosen folder; without one, it has none.
+        let setup = preview("tool-setup-1.4.2.exe", AssetKind::Installer);
+        let req = request(&setup, &Choice { kind: 0, ..Default::default() }).unwrap();
+        let item = list_entry(&req, &folder("Tool")).unwrap();
+        assert_eq!((item.install_as.as_str(), item.folder.as_str()), ("installer", ""));
     }
 }

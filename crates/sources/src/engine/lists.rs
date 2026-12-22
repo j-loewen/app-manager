@@ -8,25 +8,31 @@ use am_core::lists::{AppList, ListApp, ListFile, MAX_FILE_BYTES, folder_template
 /// with how App Manager installed it. `None` for apps of other sources.
 pub fn list_app_for(app: &ResolvedApp, vars: &[(&str, String)]) -> Option<ListApp> {
     match &app.target {
-        UpdateTarget::GitHub(b) => {
-            let (owner, repo) = b.owner_repo()?;
-            let mut item = ListApp::github(&format!("{owner}/{repo}"), &app.name);
-            item.asset_pattern = b.asset_pattern.clone();
-            item.install_as = github_install::InstallAs::of_method(&b.method).name().to_string();
-            let folder = b.method.target_dir().map(str::to_string).unwrap_or_else(|| b.install_dir.clone());
-            item.folder = folder_template(folder.trim(), vars);
-            if b.portable.managed {
-                item.start_menu = b.portable.start_menu;
-                item.desktop = b.portable.desktop;
-            }
-            Some(item)
-        }
+        UpdateTarget::GitHub(b) => github_list_app(&app.name, b, vars, b.portable.managed),
         UpdateTarget::WinGet { id, .. } => Some(ListApp::winget(id, &app.name)),
         _ if app.package.source == SourceKind::WinGet && !app.package.source_id.is_empty() => {
             Some(ListApp::winget(&app.package.source_id, &app.name))
         }
         _ => None,
     }
+}
+
+/// A list entry for a GitHub app with these settings: its download
+/// pattern, install type and folder (as a template). `shortcuts`: the
+/// binding's Start menu and Desktop choices are real (App Manager set the
+/// app up, or the install dialog chose them).
+pub fn github_list_app(name: &str, b: &GithubBinding, vars: &[(&str, String)], shortcuts: bool) -> Option<ListApp> {
+    let (owner, repo) = b.owner_repo()?;
+    let mut item = ListApp::github(&format!("{owner}/{repo}"), name);
+    item.asset_pattern = b.asset_pattern.clone();
+    item.install_as = github_install::InstallAs::of_method(&b.method).name().to_string();
+    let folder = b.method.target_dir().map(str::to_string).unwrap_or_else(|| b.install_dir.clone());
+    item.folder = folder_template(folder.trim(), vars);
+    if shortcuts {
+        item.start_menu = b.portable.start_menu;
+        item.desktop = b.portable.desktop;
+    }
+    Some(item)
 }
 
 /// The user folders a list names by variable, longest first so the most

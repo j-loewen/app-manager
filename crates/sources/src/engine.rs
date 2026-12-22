@@ -31,7 +31,7 @@ use anyhow::Context;
 pub use github_install::{
     InstallAs, InstallChoice, InstallPreview, best_new_entry, default_portable_folder, list_choice, plan_install,
 };
-pub use lists::{folder_vars, list_app_for};
+pub use lists::{folder_vars, github_list_app, list_app_for};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};

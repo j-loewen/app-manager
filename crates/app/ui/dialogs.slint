@@ -426,6 +426,11 @@ export component InstallDialog inherits Scrim {
                     clicked => { InstallState.open = false; }
                 }
                 Button {
+                    text: "Add to list…";
+                    enabled: !InstallState.busy && InstallState.assets.length > 0;
+                    clicked => { InstallState.add-to-list(); }
+                }
+                Button {
                     text: "Install";
                     primary: true;
                     enabled: !InstallState.busy && InstallState.assets.length > 0;
