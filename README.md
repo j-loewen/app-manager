@@ -60,6 +60,27 @@ Data lives in `%LOCALAPPDATA%\AppManager\data` (database, logs) and `%APPDATA%\A
 - Results are cached for 6 hours in `%LOCALAPPDATA%\AppManager\cache\explore`. If GitHub's limit is reached, the last result is shown together with the time the limit resets.
 - Apps that are already installed show **Installed**, or **Update** when an update is waiting.
 
+## Lists
+
+Lists collect apps you want together, for example for a new PC. They are in the sidebar under **LISTS**.
+
+- **Adding apps:** use "Add to list…" in an app's ⋯ menu, or **+** on an Explore card or WinGet result. Lists hold WinGet packages and GitHub apps. GitHub apps keep their install settings: download pattern, install type, folder and shortcuts.
+- **List page:** shows each app as Installed, Update or Install. **Install missing** installs everything not yet installed, after one confirmation. GitHub apps without saved settings use the best download, and portable apps go to `%LOCALAPPDATA%\Programs\<App>`. Install on a single GitHub app without saved settings opens the install dialog instead.
+- **Sharing:** **Export…** saves `<name>.applist.json`. Folders are written with variables such as `%LOCALAPPDATA%`, so they work for other users. **New list** can import a file, or a URL (http or https, at most 1 MB).
+- **Imports are checked first:** a preview shows the apps before the list is added. Invalid entries are dropped. Folders are only kept under `%LOCALAPPDATA%`, `%APPDATA%`, `%USERPROFILE%` or `%PROGRAMFILES%`. Importing installs nothing.
+
+```json
+{
+  "format": "app-manager-list",
+  "version": 1,
+  "name": "New PC",
+  "apps": [
+    { "source": "winget", "id": "Mozilla.Firefox", "name": "Firefox" },
+    { "source": "github", "repo": "ventoy/Ventoy", "name": "Ventoy", "install_as": "portable", "desktop": true }
+  ]
+}
+```
+
 ## Scoop and Chocolatey
 
 Both are found automatically and can be turned off in Settings.

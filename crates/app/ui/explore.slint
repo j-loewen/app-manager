@@ -1,5 +1,5 @@
 import { Button, LineEdit, ScrollView, Spinner } from "std-widgets.slint";
-import { ExploreItem, ExploreState, Icons, Theme } from "globals.slint";
+import { ExploreItem, ExploreState, Icons, ListsState, Theme } from "globals.slint";
 import { Avatar, IconButton } from "controls.slint";
 
 /// The button of an Explore entry, by its state.
@@ -88,10 +88,17 @@ component ExploreCard inherits Rectangle {
             }
             VerticalLayout {
                 alignment: start;
-                IconButton {
-                    icon: Icons.link;
-                    tooltip: "Open the GitHub page";
-                    clicked => { ExploreState.open-page(item.url); }
+                HorizontalLayout {
+                    IconButton {
+                        icon: Icons.plus;
+                        tooltip: "Add to a list";
+                        clicked => { ListsState.add-explore(item.key, item.name); }
+                    }
+                    IconButton {
+                        icon: Icons.link;
+                        tooltip: "Open the GitHub page";
+                        clicked => { ExploreState.open-page(item.url); }
+                    }
                 }
             }
         }
@@ -179,6 +186,14 @@ component WingetRow inherits Rectangle {
         }
         VerticalLayout {
             alignment: center;
+            IconButton {
+                icon: Icons.plus;
+                tooltip: "Add to a list";
+                clicked => { ListsState.add-explore(item.key, item.name); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
             StateButton { item: root.item; }
         }
     }
@@ -249,7 +264,7 @@ export component ExplorePage inherits VerticalLayout {
 
     Flickable {
         height: 28px;
-        viewport-width: chips.preferred-width;
+        content-width: chips.preferred-width;
         chips := HorizontalLayout {
             spacing: 6px;
             for label[i] in ExploreState.categories: CategoryChip {

@@ -2,9 +2,8 @@
 //! download and a folder, and queues the install.
 
 use crate::{InstallState, MainWindow, open_track_dialog};
-use am_core::{GithubBinding, InstallMethod, PortableSetup, UpdatePolicy};
 use am_sources::asset_pick::{self, AssetKind, Candidate};
-use am_sources::engine::{Engine, InstallPreview};
+use am_sources::engine::{Engine, InstallAs, InstallChoice, InstallPreview, default_portable_folder, plan_install};
 use am_sources::ops::GithubInstall;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
@@ -38,12 +37,6 @@ pub fn kind_index(kind: AssetKind) -> (i32, i32) {
     }
 }
 
-/// `%LOCALAPPDATA%\Programs\<Name>`, where per-user programs go.
-pub fn portable_folder(name: &str) -> String {
-    let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| r"C:\Tools".into());
-    format!(r"{base}\Programs\{}", asset_pick::safe_file_name(name))
-}
-
 /// What the user chose in the dialog.
 #[derive(Clone, Debug, Default)]
 pub struct Choice {
@@ -60,41 +53,26 @@ pub struct Choice {
 
 /// Turns the dialog's choices into an install request.
 pub fn request(preview: &InstallPreview, choice: &Choice) -> Result<GithubInstall, String> {
-    let candidate = preview.candidates.get(choice.asset_index).ok_or("Choose a download.")?;
-    let folder = choice.folder.trim().to_string();
-    let portable = choice.kind == 3 || (choice.kind == 0 && choice.exe_mode == 1);
-    if portable {
-        if folder.is_empty() {
-            return Err("Choose the folder to install the app into.".into());
-        }
-        if !std::path::Path::new(&folder).is_absolute() {
-            return Err("The folder must be a full path, like C:\\Tools\\App.".into());
-        }
-    }
-    let method = match choice.kind {
-        1 => InstallMethod::Msi { args: String::new() },
-        2 => InstallMethod::Msix,
-        3 => InstallMethod::Zip { target_dir: folder.clone(), keep: Vec::new() },
-        _ if portable => InstallMethod::Portable { target_dir: folder.clone(), exe: String::new() },
-        _ => InstallMethod::Exe { args: String::new() },
+    let install_as = match (choice.kind, choice.exe_mode) {
+        (1, _) => InstallAs::Msi,
+        (2, _) => InstallAs::Msix,
+        (3, _) => InstallAs::Zip,
+        (_, 1) => InstallAs::Portable,
+        _ => InstallAs::Installer,
     };
-    let name = if choice.name.trim().is_empty() { preview.name.clone() } else { choice.name.trim().to_string() };
-    let binding = GithubBinding {
-        repo: preview.repo.clone(),
-        asset_pattern: asset_pick::pattern_for(&candidate.asset.name, &preview.release.version()),
-        install_dir: if portable || choice.kind == 2 { String::new() } else { folder },
-        method,
-        include_prereleases: false,
-        verify_checksums: true,
-        portable: PortableSetup {
-            start_menu: portable && choice.start_menu,
-            desktop: portable && choice.desktop,
-            register: portable && choice.register,
-            ..Default::default()
+    plan_install(
+        preview,
+        &InstallChoice {
+            asset_index: choice.asset_index,
+            install_as,
+            name: choice.name.clone(),
+            folder: choice.folder.clone(),
+            start_menu: choice.start_menu,
+            desktop: choice.desktop,
+            register: choice.register,
+            auto_update: choice.auto_update,
         },
-    };
-    let policy = if choice.auto_update { UpdatePolicy::Auto } else { UpdatePolicy::Inherit };
-    Ok(GithubInstall { name, binding, policy })
+    )
 }
 
 /// Opens the dialog, empty or with a repo to look up.
@@ -175,7 +153,7 @@ pub fn wire(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) 
                 if is.get_name().is_empty() {
                     is.set_name(preview.name.as_str().into());
                 }
-                is.set_portable_folder(portable_folder(&is.get_name()).into());
+                is.set_portable_folder(default_portable_folder(&is.get_name()).into());
                 is.set_folder(SharedString::new());
                 is.set_asset_index(0);
                 is.set_assets(ModelRc::new(VecModel::from(labels)));
@@ -244,6 +222,7 @@ pub fn wire(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use am_core::{InstallMethod, UpdatePolicy};
     use am_sources::github::{Asset, Release};
 
     /// An absolute folder on the platform the tests run on.

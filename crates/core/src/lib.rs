@@ -4,6 +4,7 @@
 
 pub mod db;
 pub mod identity;
+pub mod lists;
 pub mod model;
 pub mod paths;
 pub mod settings;

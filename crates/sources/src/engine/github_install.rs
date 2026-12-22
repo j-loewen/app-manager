@@ -22,6 +22,166 @@ pub struct InstallPreview {
     pub candidates: Vec<Candidate>,
 }
 
+/// How a download is installed, as the install dialog and lists name it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstallAs {
+    Installer,
+    Msi,
+    Msix,
+    /// Unpack a ZIP into a folder.
+    Zip,
+    /// Copy a single `.exe` into a folder.
+    Portable,
+}
+
+impl InstallAs {
+    pub fn of(kind: asset_pick::AssetKind) -> InstallAs {
+        match kind {
+            asset_pick::AssetKind::Installer => InstallAs::Installer,
+            asset_pick::AssetKind::Msi => InstallAs::Msi,
+            asset_pick::AssetKind::Msix => InstallAs::Msix,
+            asset_pick::AssetKind::Zip => InstallAs::Zip,
+            asset_pick::AssetKind::PortableExe => InstallAs::Portable,
+        }
+    }
+
+    pub fn of_method(method: &InstallMethod) -> InstallAs {
+        match method {
+            InstallMethod::Exe { .. } => InstallAs::Installer,
+            InstallMethod::Msi { .. } => InstallAs::Msi,
+            InstallMethod::Msix => InstallAs::Msix,
+            InstallMethod::Zip { .. } => InstallAs::Zip,
+            InstallMethod::Portable { .. } => InstallAs::Portable,
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<InstallAs> {
+        Some(match name {
+            "installer" => InstallAs::Installer,
+            "msi" => InstallAs::Msi,
+            "msix" => InstallAs::Msix,
+            "zip" => InstallAs::Zip,
+            "portable" => InstallAs::Portable,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            InstallAs::Installer => "installer",
+            InstallAs::Msi => "msi",
+            InstallAs::Msix => "msix",
+            InstallAs::Zip => "zip",
+            InstallAs::Portable => "portable",
+        }
+    }
+
+    pub fn is_portable(self) -> bool {
+        matches!(self, InstallAs::Zip | InstallAs::Portable)
+    }
+}
+
+/// `%LOCALAPPDATA%\Programs\<Name>`, where per-user programs go.
+pub fn default_portable_folder(name: &str) -> String {
+    let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| r"C:\Tools".into());
+    format!(r"{base}\Programs\{}", asset_pick::safe_file_name(name))
+}
+
+/// What to install from a looked-up release, and how.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InstallChoice {
+    pub asset_index: usize,
+    pub install_as: InstallAs,
+    pub name: String,
+    /// Portable apps: required. Installers: optional (their default).
+    pub folder: String,
+    pub start_menu: bool,
+    pub desktop: bool,
+    pub register: bool,
+    pub auto_update: bool,
+}
+
+/// Turns a choice into an install request, or says what is missing.
+pub fn plan_install(preview: &InstallPreview, choice: &InstallChoice) -> Result<GithubInstall, String> {
+    let candidate = preview.candidates.get(choice.asset_index).ok_or("Choose a download.")?;
+    let folder = choice.folder.trim().to_string();
+    let portable = choice.install_as.is_portable();
+    if portable {
+        if folder.is_empty() {
+            return Err("Choose the folder to install the app into.".into());
+        }
+        if !Path::new(&folder).is_absolute() {
+            return Err("The folder must be a full path, like C:\\Tools\\App.".into());
+        }
+    }
+    let method = match choice.install_as {
+        InstallAs::Installer => InstallMethod::Exe { args: String::new() },
+        InstallAs::Msi => InstallMethod::Msi { args: String::new() },
+        InstallAs::Msix => InstallMethod::Msix,
+        InstallAs::Zip => InstallMethod::Zip { target_dir: folder.clone(), keep: Vec::new() },
+        InstallAs::Portable => InstallMethod::Portable { target_dir: folder.clone(), exe: String::new() },
+    };
+    let name = if choice.name.trim().is_empty() { preview.name.clone() } else { choice.name.trim().to_string() };
+    let binding = GithubBinding {
+        repo: preview.repo.clone(),
+        asset_pattern: asset_pick::pattern_for(&candidate.asset.name, &preview.release.version()),
+        install_dir: if portable || choice.install_as == InstallAs::Msix { String::new() } else { folder },
+        method,
+        include_prereleases: false,
+        verify_checksums: true,
+        portable: am_core::PortableSetup {
+            start_menu: portable && choice.start_menu,
+            desktop: portable && choice.desktop,
+            register: portable && choice.register,
+            ..Default::default()
+        },
+    };
+    let policy = if choice.auto_update { am_core::UpdatePolicy::Auto } else { am_core::UpdatePolicy::Inherit };
+    Ok(GithubInstall { name, binding, policy })
+}
+
+/// How an app of a list is installed: the download its pattern names (else
+/// the best one), the method it names (else the download's own), and its
+/// folder with variables expanded (else the default for portable apps).
+pub fn list_choice(preview: &InstallPreview, app: &am_core::lists::ListApp) -> Result<InstallChoice, String> {
+    if preview.candidates.is_empty() {
+        return Err(format!("the latest release of {} has no download for this PC", preview.repo));
+    }
+    let by_pattern = (!app.asset_pattern.is_empty())
+        .then(|| github::pattern_matcher(&app.asset_pattern).ok())
+        .flatten()
+        .and_then(|matches| preview.candidates.iter().position(|c| matches(&c.asset.name)));
+    let asset_index = by_pattern.unwrap_or(0);
+    let kind = preview.candidates[asset_index].kind;
+    let install_as = InstallAs::parse(&app.install_as)
+        // A method that does not fit the download (msi for a zip) is ignored.
+        .filter(|a| match a {
+            InstallAs::Installer | InstallAs::Portable => {
+                kind == asset_pick::AssetKind::Installer || kind == asset_pick::AssetKind::PortableExe
+            }
+            other => *other == InstallAs::of(kind),
+        })
+        .unwrap_or_else(|| InstallAs::of(kind));
+    let name = if app.name.trim().is_empty() { preview.name.clone() } else { app.name.trim().to_string() };
+    let folder = if !app.folder.is_empty() {
+        expand_env(&app.folder)
+    } else if install_as.is_portable() {
+        default_portable_folder(&name)
+    } else {
+        String::new()
+    };
+    Ok(InstallChoice {
+        asset_index,
+        install_as,
+        name,
+        folder,
+        start_menu: app.start_menu,
+        desktop: app.desktop,
+        register: true,
+        auto_update: false,
+    })
+}
+
 /// Of the registry entries that appeared during an install, the one that
 /// belongs to the app: the best name match, or the only new entry.
 pub fn best_new_entry(new: &[Package], name: &str, repo: &str) -> Option<String> {
@@ -332,5 +492,54 @@ mod tests {
         assert_eq!(best_new_entry(&[pkg("arp:user:t", "Tool")], "Magpie", "magpie").as_deref(), Some("arp:user:t"));
         assert_eq!(best_new_entry(&[pkg("a", "One"), pkg("b", "Two")], "Magpie", "magpie"), None);
         assert_eq!(best_new_entry(&[], "Magpie", "magpie"), None);
+    }
+
+    fn preview(names: &[(&str, asset_pick::AssetKind)]) -> InstallPreview {
+        let candidates: Vec<asset_pick::Candidate> = names
+            .iter()
+            .map(|(name, kind)| asset_pick::Candidate {
+                asset: github::Asset { name: name.to_string(), browser_download_url: String::new(), size: 1 },
+                kind: *kind,
+                score: 0,
+            })
+            .collect();
+        InstallPreview {
+            repo: "o/tool".into(),
+            name: "tool".into(),
+            release: Release {
+                tag_name: "v1.2".into(),
+                name: None,
+                prerelease: false,
+                draft: false,
+                html_url: String::new(),
+                published_at: None,
+                assets: candidates.iter().map(|c| c.asset.clone()).collect(),
+            },
+            candidates,
+        }
+    }
+
+    #[test]
+    fn list_entries_choose_their_download() {
+        use am_core::lists::ListApp;
+        use asset_pick::AssetKind;
+        let p = preview(&[("tool-1.2-win-x64.zip", AssetKind::Zip), ("tool-setup-1.2.exe", AssetKind::Installer)]);
+
+        // No saved settings: the best download, portable into the default folder.
+        let choice = list_choice(&p, &ListApp::github("o/tool", "Tool")).unwrap();
+        assert_eq!((choice.asset_index, choice.install_as), (0, InstallAs::Zip));
+        assert_eq!(choice.folder, default_portable_folder("Tool"));
+        assert!(choice.start_menu && !choice.desktop && choice.register);
+
+        // The saved pattern picks the asset; a method that does not fit it is ignored.
+        let mut app = ListApp::github("o/tool", "Tool");
+        app.asset_pattern = "tool-setup-*.exe".into();
+        app.install_as = "msi".into();
+        let choice = list_choice(&p, &app).unwrap();
+        assert_eq!((choice.asset_index, choice.install_as), (1, InstallAs::Installer));
+        assert_eq!(choice.folder, "", "installers choose their own folder");
+
+        let empty = preview(&[]);
+        assert!(list_choice(&empty, &app).is_err());
     }
 }

@@ -1,0 +1,424 @@
+import { Button, LineEdit, ScrollView, Spinner, TextEdit } from "std-widgets.slint";
+import { Icons, ListEntry, ListsState, Theme } from "globals.slint";
+import { Avatar, FormRow, Hint, IconButton, Panel } from "controls.slint";
+
+component Scrim inherits Rectangle {
+    background: #00000066;
+    TouchArea { }
+}
+
+component EntryButton inherits HorizontalLayout {
+    in property <ListEntry> entry;
+    if entry.state == 0: Button {
+        text: "Install";
+        icon: Icons.download;
+        colorize-icon: true;
+        clicked => { ListsState.install-one(entry.key); }
+    }
+    if entry.state == 1: Button {
+        text: "Installed";
+        icon: Icons.check;
+        colorize-icon: true;
+        enabled: false;
+    }
+    if entry.state == 2: Button {
+        text: "Update";
+        icon: Icons.download;
+        colorize-icon: true;
+        primary: true;
+        clicked => { ListsState.install-one(entry.key); }
+    }
+    if entry.state == 3: Button {
+        text: "Installing…";
+        enabled: false;
+    }
+}
+
+component EntryRow inherits Rectangle {
+    in property <ListEntry> entry;
+    in property <bool> editable: true;
+    height: 56px;
+    HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 4px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Avatar {
+                letter: entry.initial;
+                tint: entry.tint;
+                icon: entry.icon;
+                has-icon: entry.has-icon;
+                size: 32px;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text {
+                text: entry.name;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: entry.detail;
+                color: Theme.text-tertiary;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        if editable: VerticalLayout {
+            alignment: center;
+            EntryButton { entry: root.entry; }
+        }
+        if !editable: Text {
+            text: entry.state == 0 ? "Not installed" : entry.state == 2 ? "Update available" : "Installed";
+            color: entry.state == 0 ? Theme.accent : Theme.text-tertiary;
+            vertical-alignment: center;
+        }
+        if editable: VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: Icons.trash;
+                tooltip: "Remove from the list";
+                clicked => { ListsState.remove(entry.key); }
+            }
+        }
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.stroke;
+    }
+}
+
+export component ListPage inherits VerticalLayout {
+    padding: 16px;
+    spacing: 12px;
+
+    HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text {
+                text: ListsState.name;
+                font-size: 20px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            if ListsState.description != "": Text {
+                text: ListsState.description;
+                color: Theme.text-secondary;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: ListsState.missing > 0 ? "Install missing (" + ListsState.missing + ")" : ListsState.entries.length > 0 ? "All installed" : "Install all";
+                icon: Icons.download;
+                colorize-icon: true;
+                primary: true;
+                enabled: ListsState.missing > 0;
+                clicked => { ListsState.install-all(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: "Export…";
+                enabled: ListsState.entries.length > 0;
+                clicked => { ListsState.export(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: Icons.edit;
+                tooltip: "Rename";
+                clicked => { ListsState.rename(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: Icons.trash;
+                tooltip: "Delete the list";
+                clicked => { ListsState.delete(); }
+            }
+        }
+    }
+
+    if ListsState.entries.length == 0: VerticalLayout {
+        vertical-stretch: 1;
+        alignment: center;
+        Text {
+            text: "This list is empty";
+            horizontal-alignment: center;
+            font-size: 16px;
+            font-weight: 600;
+            color: Theme.text-secondary;
+        }
+        Text {
+            text: "Add apps with \"Add to list…\" in an app's menu, or with + on the Explore page.";
+            horizontal-alignment: center;
+            color: Theme.text-tertiary;
+            wrap: word-wrap;
+        }
+    }
+    if ListsState.entries.length > 0: ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            padding-right: 12px;
+            alignment: start;
+            for entry in ListsState.entries: EntryRow { entry: entry; }
+        }
+    }
+}
+
+/// New list, rename, or import a shared list.
+export component ListEditDialog inherits Scrim {
+    Panel {
+        width: min(560px, parent.width - 48px);
+        height: min(ListsState.edit-new ? 400px : 220px, parent.height - 48px);
+        VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            HorizontalLayout {
+                Text {
+                    text: ListsState.edit-new ? "New list" : "Rename list";
+                    font-size: 20px;
+                    font-weight: 600;
+                    horizontal-stretch: 1;
+                }
+                IconButton {
+                    icon: Icons.close;
+                    tooltip: "Close";
+                    clicked => { ListsState.edit-open = false; }
+                }
+            }
+            FormRow {
+                label: "Name";
+                label-width: 100px;
+                LineEdit {
+                    text <=> ListsState.edit-name;
+                    placeholder-text: "e.g. New PC, Dev tools";
+                    accepted => { ListsState.save-edit(); }
+                }
+            }
+            FormRow {
+                label: "Description";
+                label-width: 100px;
+                LineEdit {
+                    text <=> ListsState.edit-description;
+                    placeholder-text: "Optional";
+                }
+            }
+            HorizontalLayout {
+                Rectangle { horizontal-stretch: 1; }
+                Button {
+                    text: ListsState.edit-new ? "Create" : "Save";
+                    primary: true;
+                    enabled: ListsState.edit-name != "" && !ListsState.edit-busy;
+                    clicked => { ListsState.save-edit(); }
+                }
+            }
+            if ListsState.edit-new: Rectangle {
+                height: 1px;
+                background: Theme.stroke;
+            }
+            if ListsState.edit-new: Text {
+                text: "Or import a shared list";
+                font-weight: 600;
+            }
+            if ListsState.edit-new: FormRow {
+                label: "Web address";
+                label-width: 100px;
+                LineEdit {
+                    text <=> ListsState.edit-url;
+                    placeholder-text: "https://…/my-apps.applist.json";
+                    accepted => { ListsState.import-url(); }
+                }
+                Button {
+                    text: "Load";
+                    enabled: ListsState.edit-url != "" && !ListsState.edit-busy;
+                    clicked => { ListsState.import-url(); }
+                }
+            }
+            if ListsState.edit-new: HorizontalLayout {
+                padding-left: 112px;
+                spacing: 10px;
+                Button {
+                    text: "From a file…";
+                    icon: Icons.folder;
+                    colorize-icon: true;
+                    enabled: !ListsState.edit-busy;
+                    clicked => { ListsState.import-file(); }
+                }
+                if ListsState.edit-busy: Spinner {
+                    indeterminate: true;
+                    width: 20px;
+                    height: 20px;
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            if ListsState.edit-new: Hint {
+                text: "You see the apps of a shared list before it is added. Importing installs nothing.";
+            }
+            if ListsState.edit-error != "": Text {
+                text: ListsState.edit-error;
+                color: Theme.danger;
+                wrap: word-wrap;
+            }
+            Rectangle { vertical-stretch: 1; }
+        }
+    }
+}
+
+/// What a shared list contains, before it is added.
+export component ImportPreviewDialog inherits Scrim {
+    Panel {
+        width: min(620px, parent.width - 48px);
+        height: min(600px, parent.height - 48px);
+        VerticalLayout {
+            padding: 20px;
+            spacing: 10px;
+            HorizontalLayout {
+                Text {
+                    text: "Import \"" + ListsState.preview-name + "\"?";
+                    font-size: 20px;
+                    font-weight: 600;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                IconButton {
+                    icon: Icons.close;
+                    tooltip: "Close";
+                    clicked => { ListsState.preview-open = false; }
+                }
+            }
+            if ListsState.preview-description != "": Text {
+                text: ListsState.preview-description;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+            Text {
+                text: ListsState.preview-entries.length + " apps. Nothing is installed until you choose Install on the list.";
+                color: Theme.text-tertiary;
+                font-size: 12px;
+            }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    padding-right: 12px;
+                    alignment: start;
+                    for entry in ListsState.preview-entries: EntryRow {
+                        entry: entry;
+                        editable: false;
+                    }
+                }
+            }
+            if ListsState.preview-notes != "": Text {
+                text: ListsState.preview-notes;
+                color: Theme.danger;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle { horizontal-stretch: 1; }
+                Button {
+                    text: "Cancel";
+                    clicked => { ListsState.preview-open = false; }
+                }
+                Button {
+                    text: "Add list";
+                    primary: true;
+                    enabled: ListsState.preview-entries.length > 0;
+                    clicked => { ListsState.confirm-import(); }
+                }
+            }
+        }
+    }
+}
+
+/// "Add to list…": pick a list, or make a new one.
+export component ListPickDialog inherits Scrim {
+    Panel {
+        width: min(420px, parent.width - 48px);
+        height: min(160px + max(1, ListsState.lists.length) * 40px, parent.height - 48px);
+        VerticalLayout {
+            padding: 20px;
+            spacing: 10px;
+            HorizontalLayout {
+                Text {
+                    text: ListsState.pick-title;
+                    font-size: 17px;
+                    font-weight: 600;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                IconButton {
+                    icon: Icons.close;
+                    tooltip: "Close";
+                    clicked => { ListsState.pick-open = false; }
+                }
+            }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 2px;
+                    for list in ListsState.lists: Rectangle {
+                        height: 38px;
+                        border-radius: 4px;
+                        background: touch.has-hover ? Theme.hover : transparent;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 10px;
+                            Image {
+                                source: Icons.list;
+                                width: 18px;
+                                colorize: Theme.text-secondary;
+                            }
+                            Text {
+                                text: list.name;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: list.count;
+                                color: Theme.text-tertiary;
+                                vertical-alignment: center;
+                            }
+                        }
+                        touch := TouchArea {
+                            clicked => { ListsState.pick(list.id); }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                LineEdit {
+                    text <=> ListsState.pick-new-name;
+                    placeholder-text: "New list";
+                    accepted => { ListsState.pick-new(); }
+                }
+                Button {
+                    text: "Create and add";
+                    enabled: ListsState.pick-new-name != "";
+                    clicked => { ListsState.pick-new(); }
+                }
+            }
+            if ListsState.pick-error != "": Text {
+                text: ListsState.pick-error;
+                color: Theme.danger;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
