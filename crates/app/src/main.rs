@@ -12,6 +12,7 @@ use am_core::paths::AppPaths;
 use am_core::settings::{AutoUpdate, Settings, Theme as ThemeSetting, ViewMode};
 use am_core::{Override, ResolvedApp, UpdatePolicy, UpdateTarget};
 use am_sources::engine::{Engine, Event, UpdateOptions};
+use am_sources::ops::{OpState, Retry};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -46,6 +47,8 @@ struct Ui {
     self_update: Option<am_sources::self_update::Available>,
     /// The version last announced with a toast.
     self_update_announced: Option<String>,
+    /// The operations queue, for the log dialog.
+    ops: Vec<am_sources::ops::Operation>,
 }
 
 thread_local! {
@@ -262,6 +265,15 @@ fn handle_event(ui: &MainWindow, event: Event) {
             with_ui(|u| u.sources = sources.iter().map(|s| (s.kind, s.available)).collect());
             rebuild(ui);
         }
+        Event::Operations(list) => {
+            let os = ui.global::<OpsState>();
+            let items: Vec<OpItem> = list.iter().map(op_item).collect();
+            os.set_items(ModelRc::new(VecModel::from(items)));
+            os.set_summary(ops_summary(&list).into());
+            os.set_active(list.iter().any(|o| o.state.is_active()));
+            os.set_failed(list.iter().any(|o| o.state == OpState::Failed));
+            with_ui(|u| u.ops = list);
+        }
         Event::Icons(files) => {
             with_ui(|u| {
                 let mut loaded = HashMap::new();
@@ -281,6 +293,56 @@ fn handle_event(ui: &MainWindow, event: Event) {
             rebuild(ui);
         }
     }
+}
+
+fn op_item(op: &am_sources::ops::Operation) -> OpItem {
+    let message = match (op.state, op.elapsed) {
+        (OpState::Done, Some(t)) if op.message == "Done" => format!("Done in {}", duration_text(t)),
+        _ => op.message.clone(),
+    };
+    OpItem {
+        id: op.id as i32,
+        name: op.name.as_str().into(),
+        kind: op.kind.label().into(),
+        state: match op.state {
+            OpState::Queued => 0,
+            OpState::Running => 1,
+            OpState::Done => 2,
+            OpState::Failed => 3,
+            OpState::Cancelled => 4,
+        },
+        message: message.into(),
+        fraction: op.fraction.unwrap_or(-1.0),
+        cancellable: op.cancellable,
+        can_retry: matches!(op.state, OpState::Failed | OpState::Cancelled),
+        has_log: !op.log.is_empty(),
+    }
+}
+
+/// "2 running · 1 waiting · 1 failed"; once nothing runs, "3 done · 1 failed".
+fn ops_summary(list: &[am_sources::ops::Operation]) -> String {
+    let count = |state: OpState| list.iter().filter(|o| o.state == state).count();
+    let mut parts = Vec::new();
+    let idle = !list.iter().any(|o| o.state.is_active());
+    if idle && count(OpState::Done) > 0 {
+        parts.push(format!("{} done", count(OpState::Done)));
+    }
+    for (n, label) in
+        [(count(OpState::Running), "running"), (count(OpState::Queued), "waiting"), (count(OpState::Failed), "failed")]
+    {
+        if n > 0 {
+            parts.push(format!("{n} {label}"));
+        }
+    }
+    if idle && count(OpState::Cancelled) > 0 {
+        parts.push(format!("{} cancelled", count(OpState::Cancelled)));
+    }
+    parts.join(" · ")
+}
+
+fn duration_text(d: Duration) -> String {
+    let secs = d.as_secs();
+    if secs < 60 { format!("{} s", secs.max(1)) } else { format!("{} min {} s", secs / 60, secs % 60) }
 }
 
 fn read_form(es: &EditState) -> edit::Form {
@@ -494,6 +556,7 @@ fn main() -> anyhow::Result<()> {
             icon_files: HashMap::new(),
             self_update: None,
             self_update_announced: None,
+            ops: Vec::new(),
         })
     });
 
@@ -544,6 +607,7 @@ fn main() -> anyhow::Result<()> {
     wire_edit(&ui, &engine, &rt);
     wire_settings(&ui, &engine, &rt);
     wire_running(&ui, &engine, &rt);
+    wire_ops(&ui, &engine, &rt);
     wire_desktop(&ui, &engine, &rt, instance.as_mut());
     updater::init(&ui, &engine, &rt, background);
     ui.global::<ConfirmState>().on_accepted(|| {
@@ -1076,6 +1140,49 @@ fn start_update(
     rt.spawn(async move { eng.update_with(fps, options).await });
 }
 
+fn wire_ops(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) {
+    let os = ui.global::<OpsState>();
+    let eng = engine.clone();
+    os.on_cancel(move |id| eng.cancel_operation(id as u64));
+
+    let (eng, h, weak) = (engine.clone(), rt.clone(), ui.as_weak());
+    os.on_retry(move |id| {
+        let Some(retry) = eng.take_retry(id as u64) else { return };
+        match retry {
+            // Through the UI, so a running app is asked about again.
+            Retry::Update { fingerprint } => request_update(&weak, &eng, &h, vec![fingerprint]),
+            Retry::Uninstall { fingerprint } => {
+                let eng = eng.clone();
+                h.spawn(async move { eng.uninstall(fingerprint).await });
+            }
+            Retry::Install { kind, id, name, options } => {
+                let eng = eng.clone();
+                h.spawn(async move { eng.install_package(kind, id, name, options).await });
+            }
+        }
+    });
+
+    let weak = ui.as_weak();
+    os.on_show_log(move |id| {
+        let Some(ui) = weak.upgrade() else { return };
+        let Some((title, text)) = with_ui(|u| {
+            u.ops
+                .iter()
+                .find(|o| o.id == id as u64)
+                .map(|o| (format!("{} · {}", o.name, o.kind.label()), o.log.join("\n")))
+        }) else {
+            return;
+        };
+        let os = ui.global::<OpsState>();
+        os.set_log_title(title.into());
+        os.set_log_text(text.into());
+        os.set_log_open(true);
+    });
+
+    let eng = engine.clone();
+    os.on_clear_finished(move || eng.clear_finished_operations());
+}
+
 fn wire_running(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) {
     let rs = ui.global::<RunningState>();
 
@@ -1110,6 +1217,26 @@ fn wire_running(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Hand
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn operations_summary() {
+        use am_sources::ops::{OpKind, Ops, Retry};
+        let ops = Ops::default();
+        let retry = |fp: &str| Retry::Update { fingerprint: fp.into() };
+        let a = ops.queue("a", "A", OpKind::Update, retry("a"));
+        ops.start(a);
+        assert_eq!(ops_summary(&ops.snapshot()), "1 running");
+        let b = ops.queue("b", "B", OpKind::Update, retry("b"));
+        assert_eq!(ops_summary(&ops.snapshot()), "1 running · 1 waiting");
+        ops.finish(a, Err(&anyhow::anyhow!("boom")));
+        assert_eq!(ops_summary(&ops.snapshot()), "1 waiting · 1 failed");
+        ops.cancel(b);
+        assert_eq!(ops_summary(&ops.snapshot()), "1 failed · 1 cancelled");
+        let c = ops.queue("c", "C", OpKind::Install, retry("c"));
+        ops.start(c);
+        ops.finish(c, Ok(String::new()));
+        assert_eq!(ops_summary(&ops.snapshot()), "1 done · 1 failed · 1 cancelled");
+    }
 
     #[test]
     fn view_mode_indices_roundtrip() {

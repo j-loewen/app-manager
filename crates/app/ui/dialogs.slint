@@ -1,5 +1,5 @@
-import { Button, CheckBox, ComboBox, LineEdit, ScrollView, Spinner, Palette } from "std-widgets.slint";
-import { ConfirmState, EditState, Icons, RunningState, Theme } from "globals.slint";
+import { Button, CheckBox, ComboBox, LineEdit, ScrollView, Spinner, TextEdit, Palette } from "std-widgets.slint";
+import { ConfirmState, EditState, Icons, OpsState, RunningState, Theme } from "globals.slint";
 import { FormRow, Hint, IconButton, Panel } from "controls.slint";
 
 /// Dims the window and swallows clicks behind a dialog.
@@ -255,6 +255,38 @@ export component EditDialog inherits Scrim {
                     text: EditState.is-new ? "Add app" : "Save";
                     primary: true;
                     clicked => { EditState.save(); }
+                }
+            }
+        }
+    }
+}
+
+/// The output of one operation.
+export component LogDialog inherits Scrim {
+    Panel {
+        width: min(760px, parent.width - 48px);
+        height: min(560px, parent.height - 48px);
+        VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            Text {
+                text: OpsState.log-title;
+                font-size: 18px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            TextEdit {
+                text: OpsState.log-text;
+                read-only: true;
+                wrap: no-wrap;
+                font-size: 12px;
+                vertical-stretch: 1;
+            }
+            HorizontalLayout {
+                alignment: end;
+                Button {
+                    text: "Close";
+                    clicked => { OpsState.log-open = false; }
                 }
             }
         }

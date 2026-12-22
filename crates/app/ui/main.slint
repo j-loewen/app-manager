@@ -1,11 +1,11 @@
-import { Button, LineEdit, CheckBox, Spinner, Palette } from "std-widgets.slint";
-import { AppItem, AppState, ConfirmState, EditState, HistoryItem, Icons, RunningState, SelfUpdateState, SettingsState, Theme } from "globals.slint";
+import { Button, LineEdit, CheckBox, ScrollView, Spinner, Palette } from "std-widgets.slint";
+import { AppItem, AppState, ConfirmState, EditState, HistoryItem, Icons, OpItem, OpsState, RunningState, SelfUpdateState, SettingsState, Theme } from "globals.slint";
 import { IconButton, MenuRow, NavButton, Panel } from "controls.slint";
-import { AppGrid, AppList, EmptyState } from "apps.slint";
-import { ConfirmDialog, EditDialog, RunningDialog } from "dialogs.slint";
+import { AppGrid, AppList, EmptyState, ProgressLine } from "apps.slint";
+import { ConfirmDialog, EditDialog, LogDialog, RunningDialog } from "dialogs.slint";
 import { HistoryPage, SettingsPage } from "pages.slint";
 
-export { AppState, EditState, SettingsState, ConfirmState, RunningState, SelfUpdateState, AppItem, HistoryItem }
+export { AppState, EditState, SettingsState, ConfirmState, RunningState, SelfUpdateState, OpsState, AppItem, HistoryItem, OpItem }
 
 component Header inherits HorizontalLayout {
     padding-left: 16px;
@@ -148,9 +148,87 @@ component Sidebar inherits Rectangle {
     }
 }
 
+/// One row of the operations popup.
+component OpRow inherits Rectangle {
+    in property <OpItem> op;
+    height: 58px;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 6px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            width: 18px;
+            if op.state == 1: Spinner {
+                indeterminate: op.fraction < 0;
+                progress: max(0, op.fraction);
+                width: 16px;
+                height: 16px;
+            }
+            if op.state != 1: Image {
+                source: op.state == 0 ? Icons.clock : op.state == 2 ? Icons.check : op.state == 3 ? Icons.warning : Icons.close;
+                width: 16px;
+                colorize: op.state == 2 ? Theme.success : op.state == 3 ? Theme.danger : Theme.text-tertiary;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 6px;
+                Text {
+                    text: op.name;
+                    font-weight: 600;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: op.kind;
+                    font-size: 11px;
+                    color: Theme.text-tertiary;
+                    vertical-alignment: center;
+                }
+            }
+            Text {
+                text: op.message;
+                font-size: 12px;
+                overflow: elide;
+                color: op.state == 3 ? Theme.danger : Theme.text-secondary;
+            }
+            if op.state == 1: ProgressLine { value: op.fraction; }
+        }
+        if op.cancellable: VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: Icons.close;
+                tooltip: "Cancel";
+                clicked => { OpsState.cancel(op.id); }
+            }
+        }
+        if op.can-retry: VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: Icons.refresh;
+                tooltip: "Retry";
+                clicked => { OpsState.retry(op.id); }
+            }
+        }
+        if op.has-log: VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: Icons.log;
+                tooltip: "Show log";
+                clicked => { OpsState.show-log(op.id); }
+            }
+        }
+    }
+}
+
 component Footer inherits Rectangle {
     callback open-sort(x: length, y: length);
     callback open-filter(x: length, y: length);
+    callback open-ops(x: length, y: length);
     height: 40px;
 
     HorizontalLayout {
@@ -185,6 +263,34 @@ component Footer inherits Rectangle {
                 font-size: 12px;
                 overflow: elide;
                 max-width: 420px;
+            }
+        }
+        if OpsState.items.length > 0: ops-chip := Rectangle {
+            width: ops-row.preferred-width + 16px;
+            height: 30px;
+            border-radius: 6px;
+            background: ops-touch.has-hover ? Theme.hover : transparent;
+            accessible-role: button;
+            accessible-label: "Operations: " + OpsState.summary;
+            ops-row := HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                spacing: 6px;
+                Image {
+                    source: OpsState.failed ? Icons.warning : OpsState.active ? Icons.clock : Icons.check;
+                    width: 14px;
+                    colorize: OpsState.failed ? Theme.danger : OpsState.active ? Theme.accent : Theme.success;
+                }
+                Text {
+                    text: OpsState.summary;
+                    vertical-alignment: center;
+                    color: OpsState.failed ? Theme.danger : Theme.text-secondary;
+                    font-size: 12px;
+                }
+            }
+            ops-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.open-ops(ops-chip.absolute-position.x, ops-chip.absolute-position.y); }
             }
         }
         Rectangle { horizontal-stretch: 1; }
@@ -292,6 +398,15 @@ export component MainWindow inherits Window {
     property <length> menu-y;
     property <length> pop-x;
     property <length> pop-y;
+    // Operations popup: a header row plus one 58px row per operation.
+    property <length> ops-height: min(440px, max(1, OpsState.items.length) * 58px + 52px);
+    // The log dialog opens from the popup, which would stay on top of it.
+    property <bool> log-open: OpsState.log-open;
+    changed log-open => {
+        if (self.log-open) {
+            ops-menu.close();
+        }
+    }
 
     public function apply-theme(index: int) {
         if (index == 1) {
@@ -333,6 +448,11 @@ export component MainWindow inherits Window {
                 root.pop-x = min(x, root.width - 260px);
                 root.pop-y = y - 4px - 60px;
                 filter-menu.show();
+            }
+            open-ops(x, y) => {
+                root.pop-x = min(x, root.width - 470px);
+                root.pop-y = y - 4px - root.ops-height;
+                ops-menu.show();
             }
         }
     }
@@ -387,6 +507,42 @@ export component MainWindow inherits Window {
                     danger: true;
                     text: AppState.menu-app.custom ? "Remove from list" : "Uninstall…";
                     clicked => { AppState.uninstall(AppState.menu-app.id); }
+                }
+            }
+        }
+    }
+
+    ops-menu := PopupWindow {
+        x: root.pop-x;
+        y: root.pop-y;
+        width: 460px;
+        height: root.ops-height;
+        close-policy: close-on-click-outside;
+        Panel {
+            VerticalLayout {
+                padding: 4px;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 4px;
+                    height: 36px;
+                    Text {
+                        text: "Operations";
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Button {
+                        text: "Clear finished";
+                        enabled: OpsState.items.length > 0;
+                        clicked => { OpsState.clear-finished(); }
+                    }
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: start;
+                        for op in OpsState.items: OpRow { op: op; }
+                    }
                 }
             }
         }
@@ -467,4 +623,5 @@ export component MainWindow inherits Window {
     if EditState.open: EditDialog { }
     if ConfirmState.open: ConfirmDialog { }
     if RunningState.open: RunningDialog { }
+    if OpsState.log-open: LogDialog { }
 }

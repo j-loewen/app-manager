@@ -3,7 +3,7 @@ import { AppItem, AppState, Icons, Theme } from "globals.slint";
 import { Avatar, Chip, IconButton } from "controls.slint";
 
 /// Thin progress bar; a negative value shows an indeterminate state.
-component ProgressLine inherits Rectangle {
+export component ProgressLine inherits Rectangle {
     in property <float> value;
     height: 3px;
     border-radius: 1.5px;
