@@ -2,24 +2,32 @@
 //! free of Slint types so it can be tested.
 
 use am_core::settings::SortMode;
-use am_core::{ResolvedApp, SourceKind, UpdateTarget};
+use am_core::{ResolvedApp, SourceKind};
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Installed,
     Updates,
-    GitHub,
     Ignored,
-    /// Apps updated through one package manager (see [`NAV_SOURCES`]).
-    Source(SourceKind),
-    Local,
     Other,
 }
 
-/// The package managers in the sidebar's Sources section, in order.
-pub const NAV_SOURCES: [SourceKind; 6] = [
+impl Page {
+    pub fn parse(s: &str) -> Page {
+        match s {
+            "installed" => Page::Installed,
+            "updates" => Page::Updates,
+            "ignored" => Page::Ignored,
+            _ => Page::Other,
+        }
+    }
+}
+
+/// The sources in the filter, in order. GitHub follows them while it is
+/// turned on, then the apps without an update source.
+pub const FILTER_SOURCES: [SourceKind; 6] = [
     SourceKind::WinGet,
     SourceKind::Scoop,
     SourceKind::Chocolatey,
@@ -28,79 +36,93 @@ pub const NAV_SOURCES: [SourceKind; 6] = [
     SourceKind::Pip,
 ];
 
-/// The page id of a source, e.g. `src-chocolatey`.
-pub fn source_page(kind: SourceKind) -> String {
-    format!("src-{}", kind.label().to_lowercase().replace(' ', "-"))
+/// Which apps Installed and Updates show.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Filter {
+    /// Sources the user turned off in the filter.
+    pub hidden: HashSet<SourceKind>,
+    /// Apps without an update source (off by default: nothing to track).
+    pub untracked: bool,
 }
 
-impl Page {
-    pub fn parse(s: &str) -> Page {
-        match s {
-            "installed" => Page::Installed,
-            "updates" => Page::Updates,
-            "github" => Page::GitHub,
-            "ignored" => Page::Ignored,
-            "src-local" => Page::Local,
-            _ => NAV_SOURCES.into_iter().find(|k| source_page(*k) == s).map(Page::Source).unwrap_or(Page::Other),
+impl Filter {
+    pub fn shows(&self, app: &ResolvedApp) -> bool {
+        match filter_kind(app) {
+            SourceKind::Local => self.untracked,
+            kind => !self.hidden.contains(&kind),
         }
+    }
+
+    /// Whether it differs from the default (every source, no untracked).
+    pub fn changed(&self) -> bool {
+        !self.hidden.is_empty() || self.untracked
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Counts {
-    pub installed: usize,
-    pub updates: usize,
-    pub github: usize,
-    pub ignored: usize,
-    pub local: usize,
-    /// Apps per package manager.
-    pub sources: HashMap<SourceKind, usize>,
-}
-
-/// The sidebar source an app belongs to: Store apps count as WinGet.
-fn nav_kind(app: &ResolvedApp) -> SourceKind {
+/// The filter entry an app belongs to: Store apps count as WinGet, apps
+/// without an update source as Local.
+pub fn filter_kind(app: &ResolvedApp) -> SourceKind {
     match app.target.kind() {
         SourceKind::MsStore => SourceKind::WinGet,
         kind => kind,
     }
 }
 
-/// One entry of the sidebar's Sources section.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SourceNav {
-    pub kind: SourceKind,
-    pub page: String,
-    pub count: usize,
-    pub available: bool,
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// Installed and Updates as the filter shows them.
+    pub installed: usize,
+    pub updates: usize,
+    pub ignored: usize,
+    /// Apps per filter entry (hidden apps left out), whatever the filter.
+    pub sources: HashMap<SourceKind, usize>,
 }
 
-/// The Sources section: WinGet always (dimmed when missing), every other
-/// package manager when it is installed or still has apps.
-pub fn source_nav(counts: &Counts, available: &HashMap<SourceKind, bool>) -> Vec<SourceNav> {
-    NAV_SOURCES
+/// One entry of the filter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceEntry {
+    pub kind: SourceKind,
+    pub count: usize,
+    pub shown: bool,
+}
+
+/// The filter's entries: the package managers that are available or still
+/// have apps (WinGet always), GitHub while it is on, and the apps without
+/// an update source.
+pub fn source_entries(
+    counts: &Counts,
+    available: &HashMap<SourceKind, bool>,
+    github: bool,
+    filter: &Filter,
+) -> Vec<SourceEntry> {
+    let count = |kind| counts.sources.get(&kind).copied().unwrap_or(0);
+    let mut kinds: Vec<SourceKind> = FILTER_SOURCES
         .into_iter()
-        .map(|kind| SourceNav {
+        .filter(|&k| k == SourceKind::WinGet || available.get(&k).copied().unwrap_or(false) || count(k) > 0)
+        .collect();
+    if github || count(SourceKind::GitHub) > 0 {
+        kinds.push(SourceKind::GitHub);
+    }
+    kinds.push(SourceKind::Local);
+    kinds
+        .into_iter()
+        .map(|kind| SourceEntry {
             kind,
-            page: source_page(kind),
-            count: counts.sources.get(&kind).copied().unwrap_or(0),
-            available: available.get(&kind).copied().unwrap_or(kind == SourceKind::WinGet),
+            count: count(kind),
+            shown: if kind == SourceKind::Local { filter.untracked } else { !filter.hidden.contains(&kind) },
         })
-        .filter(|s| s.kind == SourceKind::WinGet || s.available || s.count > 0)
         .collect()
 }
 
-fn on_page(app: &ResolvedApp, page: Page) -> bool {
+fn on_page(app: &ResolvedApp, page: Page, filter: &Filter) -> bool {
     match page {
-        Page::Installed | Page::Other => true,
-        Page::Updates => app.has_update,
-        Page::GitHub => app.target.kind() == SourceKind::GitHub,
+        Page::Installed | Page::Other => filter.shows(app),
+        Page::Updates => app.has_update && filter.shows(app),
         Page::Ignored => app.ignored || app.over.hidden,
-        Page::Source(kind) => nav_kind(app) == kind,
-        Page::Local => app.target == UpdateTarget::None,
     }
 }
 
-pub fn counts(apps: &[ResolvedApp]) -> Counts {
+pub fn counts(apps: &[ResolvedApp], filter: &Filter) -> Counts {
     let mut c = Counts::default();
     for a in apps {
         if a.ignored || a.over.hidden {
@@ -109,13 +131,11 @@ pub fn counts(apps: &[ResolvedApp]) -> Counts {
         if a.over.hidden {
             continue;
         }
-        c.installed += 1;
-        c.updates += a.has_update as usize;
-        c.github += (a.target.kind() == SourceKind::GitHub) as usize;
-        if NAV_SOURCES.contains(&nav_kind(a)) {
-            *c.sources.entry(nav_kind(a)).or_default() += 1;
+        *c.sources.entry(filter_kind(a)).or_default() += 1;
+        if filter.shows(a) {
+            c.installed += 1;
+            c.updates += a.has_update as usize;
         }
-        c.local += (a.target == UpdateTarget::None) as usize;
     }
     c
 }
@@ -130,13 +150,20 @@ fn matches_search(app: &ResolvedApp, needle: &str) -> bool {
 }
 
 /// Indices into `apps` for the page, search and sort.
-pub fn select(apps: &[ResolvedApp], page: Page, search: &str, sort: SortMode, show_hidden: bool) -> Vec<usize> {
+pub fn select(
+    apps: &[ResolvedApp],
+    page: Page,
+    search: &str,
+    sort: SortMode,
+    show_hidden: bool,
+    filter: &Filter,
+) -> Vec<usize> {
     let needle = search.trim().to_lowercase();
     let mut idx: Vec<usize> = apps
         .iter()
         .enumerate()
         .filter(|(_, a)| page == Page::Ignored || show_hidden || !a.over.hidden)
-        .filter(|(_, a)| on_page(a, page) && matches_search(a, &needle))
+        .filter(|(_, a)| on_page(a, page, filter) && matches_search(a, &needle))
         .map(|(i, _)| i)
         .collect();
     let name = |a: &ResolvedApp| a.name.to_lowercase();
@@ -236,51 +263,64 @@ mod tests {
     }
 
     #[test]
-    fn counts_exclude_hidden() {
-        let c = counts(&sample());
-        assert_eq!((c.installed, c.updates, c.github, c.ignored, c.local), (5, 1, 0, 2, 1));
-        assert_eq!(c.sources, HashMap::from([(SourceKind::WinGet, 3), (SourceKind::Npm, 1)]));
+    fn counts_follow_the_filter() {
+        let apps = sample();
+        let c = counts(&apps, &Filter::default());
+        // Alpha has no update source: not shown by default.
+        assert_eq!((c.installed, c.updates, c.ignored), (4, 1, 2));
+        assert_eq!(c.sources, HashMap::from([(SourceKind::WinGet, 3), (SourceKind::Npm, 1), (SourceKind::Local, 1)]));
+        let all = Filter { untracked: true, ..Default::default() };
+        assert_eq!(counts(&apps, &all).installed, 5);
+        let no_winget = Filter { hidden: HashSet::from([SourceKind::WinGet]), untracked: true };
+        let c = counts(&apps, &no_winget);
+        assert_eq!((c.installed, c.updates), (2, 0));
     }
 
     #[test]
-    fn source_pages_and_nav() {
-        for kind in NAV_SOURCES {
-            assert_eq!(Page::parse(&source_page(kind)), Page::Source(kind));
-        }
-        assert_eq!(source_page(SourceKind::Chocolatey), "src-chocolatey");
-        assert_eq!(Page::parse("src-local"), Page::Local);
-
-        let c = counts(&sample());
+    fn filter_entries() {
+        let c = counts(&sample(), &Filter::default());
         let available = HashMap::from([(SourceKind::Scoop, true), (SourceKind::Chocolatey, false)]);
-        let nav = source_nav(&c, &available);
-        let shown: Vec<(SourceKind, usize, bool)> = nav.iter().map(|s| (s.kind, s.count, s.available)).collect();
+        let filter = Filter { hidden: HashSet::from([SourceKind::Npm]), untracked: false };
+        let entries = source_entries(&c, &available, true, &filter);
+        let shown: Vec<(SourceKind, usize, bool)> = entries.iter().map(|e| (e.kind, e.count, e.shown)).collect();
         // WinGet always; Scoop because it is installed; npm because it has
-        // apps; Chocolatey, cargo and pip are neither.
-        assert_eq!(shown, [(SourceKind::WinGet, 3, true), (SourceKind::Scoop, 0, true), (SourceKind::Npm, 1, false)]);
+        // apps; Chocolatey, cargo and pip are neither. GitHub is on.
+        assert_eq!(
+            shown,
+            [
+                (SourceKind::WinGet, 3, true),
+                (SourceKind::Scoop, 0, true),
+                (SourceKind::Npm, 1, false),
+                (SourceKind::GitHub, 0, true),
+                (SourceKind::Local, 1, false),
+            ]
+        );
+        let entries = source_entries(&c, &available, false, &filter);
+        assert!(!entries.iter().any(|e| e.kind == SourceKind::GitHub));
     }
 
     #[test]
     fn pages_search_and_sort() {
         let apps = sample();
         let names = |idx: Vec<usize>| idx.into_iter().map(|i| apps[i].name.clone()).collect::<Vec<_>>();
+        let all = Filter { untracked: true, ..Default::default() };
+        let default = Filter::default();
         assert_eq!(
-            names(select(&apps, Page::Installed, "", SortMode::UpdatesFirst, false)),
+            names(select(&apps, Page::Installed, "", SortMode::UpdatesFirst, false, &all)),
             ["zeta", "Alpha", "beta", "Ignored", "tsc"]
         );
         assert_eq!(
-            names(select(&apps, Page::Installed, "", SortMode::Name, false)),
-            ["Alpha", "beta", "Ignored", "tsc", "zeta"]
+            names(select(&apps, Page::Installed, "", SortMode::Name, false, &default)),
+            ["beta", "Ignored", "tsc", "zeta"]
         );
-        assert_eq!(names(select(&apps, Page::Source(SourceKind::Npm), "", SortMode::Name, false)), ["tsc"]);
-        assert_eq!(
-            names(select(&apps, Page::Source(SourceKind::WinGet), "", SortMode::Name, false)),
-            ["beta", "Ignored", "zeta"]
-        );
-        assert_eq!(names(select(&apps, Page::Updates, "", SortMode::Name, false)), ["zeta"]);
-        assert_eq!(names(select(&apps, Page::Ignored, "", SortMode::Name, false)), ["Hidden", "Ignored"]);
-        assert_eq!(names(select(&apps, Page::Local, "", SortMode::Name, false)), ["Alpha"]);
-        assert_eq!(names(select(&apps, Page::Installed, "vendor.BE", SortMode::Name, false)), ["beta"]);
-        assert_eq!(select(&apps, Page::Installed, "", SortMode::Name, true).len(), 6);
+        let only_npm = Filter { hidden: HashSet::from([SourceKind::WinGet]), untracked: false };
+        assert_eq!(names(select(&apps, Page::Installed, "", SortMode::Name, false, &only_npm)), ["tsc"]);
+        assert_eq!(names(select(&apps, Page::Updates, "", SortMode::Name, false, &default)), ["zeta"]);
+        assert!(select(&apps, Page::Updates, "", SortMode::Name, false, &only_npm).is_empty());
+        // Ignored & hidden lists everything, whatever the filter.
+        assert_eq!(names(select(&apps, Page::Ignored, "", SortMode::Name, false, &only_npm)), ["Hidden", "Ignored"]);
+        assert_eq!(names(select(&apps, Page::Installed, "vendor.BE", SortMode::Name, false, &default)), ["beta"]);
+        assert_eq!(select(&apps, Page::Installed, "", SortMode::Name, true, &all).len(), 6);
     }
 
     #[test]

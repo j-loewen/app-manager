@@ -1,3 +1,4 @@
+use crate::SourceKind;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -66,6 +67,10 @@ pub struct Settings {
     /// Show Microsoft Store / MSIX packages (many are part of Windows).
     pub show_msix: bool,
     pub sidebar_collapsed: bool,
+    /// Sources turned off in the app filter (Installed and Updates).
+    pub hidden_sources: Vec<SourceKind>,
+    /// The filter shows apps without an update source.
+    pub show_untracked: bool,
     /// The close button hides the window to the tray, so scheduled checks
     /// keep running.
     pub close_to_tray: bool,
@@ -97,6 +102,8 @@ impl Default for Settings {
             github_enabled: true,
             show_msix: false,
             sidebar_collapsed: false,
+            hidden_sources: Vec::new(),
+            show_untracked: false,
             close_to_tray: true,
             notifications: true,
             tray_hint_shown: false,

@@ -18,6 +18,15 @@ cargo test -p am-sources -- --ignored                  # live WinGet search and 
 
 Debug builds read `APP_MANAGER_HOME`: with it set, settings, database, cache and the single-instance lock live in that folder, so a test run never touches your real profile or the running App Manager.
 
+## Filter
+
+The filter button in the footer chooses which apps **Installed** and **Updates** show:
+- one checkbox per source: WinGet (with Microsoft Store apps), the package managers that are installed or have apps, and GitHub while it is turned on;
+- **No update source**, off by default. Apps that nothing can update (the "Local" ones) stay out of the way until you turn it on, or link one to a source with Edit entry;
+- **Show hidden and ignored apps.**
+
+The choice is saved. The footer shows how many apps the filter leaves out, the sidebar counts follow it, and **Update all** updates only the apps it shows. **Ignored & hidden** lists everything, whatever the filter.
+
 ## Layout
 
 | Crate | Contents |
@@ -40,7 +49,7 @@ Data lives in `%LOCALAPPDATA%\AppManager\data` (database, logs) and `%APPDATA%\A
 - **Settings → Sources → GitHub** turns GitHub off. Then:
   - links to repos are kept, but the apps update through their other source (or not at all);
   - apps added only from GitHub are hidden;
-  - "Add GitHub app", the GitHub sidebar entry, the token field and GitHub on Explore go away;
+  - "Add GitHub app", GitHub in the app filter, the token field and GitHub on Explore go away;
   - GitHub apps in lists show "GitHub is off".
 
 ## Installing from GitHub
@@ -107,7 +116,7 @@ Both are found automatically and can be turned off in Settings.
 
 ## cargo, npm and pip
 
-Developer package managers, each with a switch in Settings. The sidebar shows a package manager when it is installed or has apps.
+Developer package managers, each with a switch in Settings. The app filter lists a package manager when it is installed or has apps.
 
 - **cargo:** binaries installed with `cargo install`, read from `~/.cargo/.crates2.json`. Latest versions come from the crates.io sparse index. An update runs `cargo install` again with the same features, building from source. Crates from git, a path or another registry show no updates.
 - **npm:** global packages (`npm ls -g`), with updates from `npm outdated -g`. An update runs `npm install -g <name>@latest`.
