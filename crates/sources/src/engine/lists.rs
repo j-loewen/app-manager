@@ -169,7 +169,7 @@ impl Engine {
 
     async fn install_list_github(self: &Arc<Self>, app: ListApp) {
         let planned = match self.preview_install(&app.repo).await {
-            Ok(preview) => list_choice(&preview, &app)
+            Ok(preview) => list_choice(&preview, &app, &self.settings().github_defaults)
                 .and_then(|choice| plan_install(&preview, &choice))
                 .map_err(|e| anyhow::anyhow!(e)),
             Err(e) => Err(e),

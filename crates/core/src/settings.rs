@@ -1,5 +1,6 @@
 use crate::SourceKind;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +44,53 @@ pub enum AutoUpdate {
     Install,
 }
 
+/// How the apps of one source are updated, unless Edit entry sets
+/// something else for an app.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SourceUpdates {
+    /// Like the general "Automatic checks" setting.
+    #[default]
+    General,
+    /// Install updates on every scheduled check.
+    Automatic,
+    /// Only show updates.
+    Manual,
+}
+
+/// Who a new WinGet install is for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InstallScope {
+    /// What the package prefers.
+    #[default]
+    Any,
+    User,
+    Machine,
+}
+
+/// What a new GitHub app starts with in the install dialog and lists.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GithubDefaults {
+    /// Where portable apps get their folder; empty: `%LOCALAPPDATA%\Programs`.
+    pub folder: String,
+    pub start_menu: bool,
+    pub desktop: bool,
+    pub include_prereleases: bool,
+    pub verify_checksums: bool,
+}
+
+impl Default for GithubDefaults {
+    fn default() -> Self {
+        GithubDefaults {
+            folder: String::new(),
+            start_menu: true,
+            desktop: false,
+            include_prereleases: false,
+            verify_checksums: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -81,6 +129,15 @@ pub struct Settings {
     pub tray_hint_shown: bool,
     /// Look for new versions of App Manager itself.
     pub self_update_check: bool,
+    /// Per source: how its apps are updated (missing: like the general setting).
+    pub source_updates: HashMap<SourceKind, SourceUpdates>,
+    /// Who new WinGet installs are for.
+    pub winget_scope: InstallScope,
+    /// Run `scoop update` (Scoop and its buckets) before checking, at most hourly.
+    pub scoop_update_buckets: bool,
+    /// Chocolatey: offer pre-release versions (`--pre`).
+    pub chocolatey_prereleases: bool,
+    pub github_defaults: GithubDefaults,
 }
 
 impl Default for Settings {
@@ -108,11 +165,32 @@ impl Default for Settings {
             notifications: true,
             tray_hint_shown: false,
             self_update_check: true,
+            source_updates: HashMap::new(),
+            winget_scope: InstallScope::Any,
+            scoop_update_buckets: true,
+            chocolatey_prereleases: false,
+            github_defaults: GithubDefaults::default(),
         }
     }
 }
 
 impl Settings {
+    /// How apps of this source are updated; Store apps follow WinGet.
+    pub fn source_updates(&self, kind: SourceKind) -> SourceUpdates {
+        let kind = if kind == SourceKind::MsStore { SourceKind::WinGet } else { kind };
+        self.source_updates.get(&kind).copied().unwrap_or_default()
+    }
+
+    /// Whether apps of this source that follow the defaults install their
+    /// updates on scheduled checks.
+    pub fn auto_install(&self, kind: SourceKind) -> bool {
+        match self.source_updates(kind) {
+            SourceUpdates::Automatic => true,
+            SourceUpdates::Manual => false,
+            SourceUpdates::General => self.auto_update == AutoUpdate::Install,
+        }
+    }
+
     /// Loads settings; a missing or broken file gives the defaults (a broken
     /// file is kept next to it as `.bak`).
     pub fn load(path: &Path) -> Settings {
@@ -160,6 +238,21 @@ mod tests {
         std::fs::write(&file, "theme = \"Dark\"\nview_mode = \"SmallGrid\"\n").unwrap();
         let old = Settings::load(&file);
         assert_eq!((old.theme, old.view_mode), (Theme::Dark, ViewMode::MediumGrid));
+
+        // Per-source options round-trip, and Store apps follow WinGet.
+        let mut s = Settings { auto_update: AutoUpdate::Install, ..Settings::default() };
+        s.source_updates.insert(SourceKind::Chocolatey, SourceUpdates::Manual);
+        s.source_updates.insert(SourceKind::WinGet, SourceUpdates::Automatic);
+        s.winget_scope = InstallScope::User;
+        s.github_defaults.desktop = true;
+        s.hidden_sources = vec![SourceKind::Npm];
+        s.save(&file).unwrap();
+        let back = Settings::load(&file);
+        assert_eq!(back, s);
+        assert!(!back.auto_install(SourceKind::Chocolatey));
+        assert!(back.auto_install(SourceKind::Pip), "general setting");
+        s.auto_update = AutoUpdate::Notify;
+        assert!(s.auto_install(SourceKind::MsStore) && !s.auto_install(SourceKind::Pip));
 
         std::fs::write(&file, "theme = 42").unwrap();
         assert_eq!(Settings::load(&file), Settings::default());

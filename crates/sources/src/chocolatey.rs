@@ -18,11 +18,13 @@ const CHANGE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 #[derive(Clone, Debug)]
 pub struct Chocolatey {
     root: Option<PathBuf>,
+    /// Settings: offer pre-release versions (`--pre`).
+    prereleases: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Default for Chocolatey {
     fn default() -> Self {
-        Chocolatey { root: default_root() }
+        Chocolatey { root: default_root(), prereleases: Default::default() }
     }
 }
 
@@ -170,6 +172,15 @@ pub fn scan(root: &Path) -> Vec<Package> {
 }
 
 impl Chocolatey {
+    pub fn set_prereleases(&self, on: bool) {
+        self.prereleases.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// `--pre` when pre-releases are wanted.
+    fn pre(&self) -> Option<&'static str> {
+        self.prereleases.load(std::sync::atomic::Ordering::Relaxed).then_some("--pre")
+    }
+
     fn root(&self) -> anyhow::Result<&Path> {
         self.root.as_deref().ok_or_else(|| anyhow::anyhow!("Chocolatey is not installed"))
     }
@@ -229,7 +240,9 @@ impl PackageSource for Chocolatey {
         let root = self.root()?.to_path_buf();
         let mut packages = tokio::task::spawn_blocking(move || scan(&root)).await?;
         // `outdated` asks the package feeds; without it the list still shows.
-        match self.query(&["outdated", "-r", "--ignore-unfound"]).await {
+        let mut outdated_args = vec!["outdated", "-r", "--ignore-unfound"];
+        outdated_args.extend(self.pre());
+        match self.query(&outdated_args).await {
             Ok(text) => {
                 let outdated = parse_outdated(&text);
                 for p in &mut packages {
@@ -246,7 +259,9 @@ impl PackageSource for Chocolatey {
     }
 
     async fn latest_version(&self, id: &str) -> anyhow::Result<Option<String>> {
-        let text = self.query(&["search", id, "--exact", "-r"]).await?;
+        let mut args = vec!["search", id, "--exact", "-r"];
+        args.extend(self.pre());
+        let text = self.query(&args).await?;
         Ok(parse_search(&text, id))
     }
 
@@ -260,6 +275,7 @@ impl PackageSource for Chocolatey {
         let mut args = vec!["upgrade".to_string()];
         args.extend(ids.iter().cloned());
         args.extend(["-y", "--no-progress"].map(String::from));
+        args.extend(self.pre().map(String::from));
         let out = match self.change(args, &progress).await {
             Ok(out) => out,
             Err(e) => {

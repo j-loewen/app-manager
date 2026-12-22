@@ -100,238 +100,478 @@ component Section inherits VerticalLayout {
     @children
 }
 
+/// A tab of the Settings page.
+component TabButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked();
+    width: label.preferred-width + 28px;
+    height: 36px;
+    accessible-role: tab;
+    accessible-label: text;
+    accessible-item-selected: selected;
+    accessible-action-default => { clicked(); }
+    label := Text {
+        text: root.text;
+        font-weight: selected ? 600 : 400;
+        color: selected ? Theme.text : Theme.text-secondary;
+    }
+    Rectangle {
+        y: parent.height - 3px;
+        height: 3px;
+        x: 10px;
+        width: parent.width - 20px;
+        border-radius: 1.5px;
+        background: selected ? Theme.accent : touch.has-hover ? Theme.stroke : transparent;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// One source on the Sources tab: a card with its switch and options.
+component SourceCard inherits Rectangle {
+    in property <image> icon: Icons.package;
+    in property <string> name;
+    in property <string> description;
+    /// Shown in place of the description's second line, e.g. "not found".
+    in property <string> warning;
+    in-out property <bool> enabled;
+    /// The options below the header (they come as children).
+    in property <bool> has-options: true;
+    callback toggled();
+
+    border-radius: Theme.radius;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.stroke;
+    accessible-role: groupbox;
+    accessible-label: name;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                alignment: start;
+                padding-top: 2px;
+                Rectangle {
+                    width: 32px;
+                    height: 32px;
+                    border-radius: 8px;
+                    background: root.enabled ? Theme.selected : Theme.hover;
+                    Image {
+                        source: root.icon;
+                        width: 18px;
+                        colorize: root.enabled ? Theme.accent : Theme.text-tertiary;
+                    }
+                }
+            }
+            VerticalLayout {
+                spacing: 2px;
+                horizontal-stretch: 1;
+                Text {
+                    text: root.name;
+                    font-size: 14px;
+                    font-weight: 600;
+                }
+                Text {
+                    text: root.description;
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                if root.warning != "": Text {
+                    text: root.warning;
+                    color: #C27C0E;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Switch {
+                    checked <=> root.enabled;
+                    accessible-label: root.name;
+                    toggled => { root.toggled(); }
+                }
+            }
+        }
+        if root.enabled && root.has-options: Rectangle {
+            height: 1px;
+            background: Theme.stroke;
+        }
+        @children
+    }
+}
+
+/// How a source's apps update; the first entry follows the general setting.
+component UpdatesRow inherits FormRow {
+    in-out property <int> value;
+    label: "Updates";
+    ComboBox {
+        width: 300px;
+        model: ["Like the general setting", "Install automatically", "Only show them"];
+        current-index <=> root.value;
+        selected => { SettingsState.changed(); }
+    }
+    Rectangle { horizontal-stretch: 1; }
+}
+
 export component SettingsPage inherits ScrollView {
     VerticalLayout {
         padding: 24px;
         spacing: 26px;
         alignment: start;
 
-        Text {
-            text: "Settings";
-            font-size: 22px;
-            font-weight: 600;
-        }
-
-        Section {
-            title: "App Manager";
-            FormRow {
-                label: "Version";
-                Text {
-                    text: SelfUpdateState.current + " · " + SelfUpdateState.channel;
-                    vertical-alignment: center;
-                }
-                Rectangle { horizontal-stretch: 1; }
-            }
-            FormRow {
-                label: "New versions";
-                Switch {
-                    text: "Check for new versions of App Manager";
-                    checked <=> SettingsState.self-update-check;
-                    toggled => { SettingsState.changed(); }
-                }
+        VerticalLayout {
+            spacing: 8px;
+            Text {
+                text: "Settings";
+                font-size: 22px;
+                font-weight: 600;
             }
             HorizontalLayout {
-                spacing: 8px;
                 alignment: start;
-                if SelfUpdateState.available != "" && SelfUpdateState.can-install: Button {
-                    text: "Update to " + SelfUpdateState.available;
-                    icon: Icons.download;
-                    primary: true;
-                    enabled: !SelfUpdateState.busy;
-                    clicked => { SelfUpdateState.install(); }
+                accessible-role: tab-list;
+                TabButton {
+                    text: "General";
+                    selected: SettingsState.tab == 0;
+                    clicked => { SettingsState.tab = 0; }
                 }
-                if SelfUpdateState.available != "": Button {
-                    text: "What's new";
-                    icon: Icons.link;
-                    clicked => { SelfUpdateState.open-notes(); }
-                }
-                Button {
-                    text: "Check now";
-                    icon: Icons.refresh;
-                    enabled: !SelfUpdateState.busy;
-                    clicked => { SelfUpdateState.check(); }
+                TabButton {
+                    text: "Sources";
+                    selected: SettingsState.tab == 1;
+                    clicked => { SettingsState.tab = 1; }
                 }
             }
-            if SelfUpdateState.status != "": Text {
-                text: SelfUpdateState.status;
-                wrap: word-wrap;
+            Rectangle {
+                height: 1px;
+                background: Theme.stroke;
+            }
+        }
+
+        if SettingsState.tab == 0: VerticalLayout {
+            spacing: 26px;
+            Section {
+                title: "App Manager";
+                FormRow {
+                    label: "Version";
+                    Text {
+                        text: SelfUpdateState.current + " · " + SelfUpdateState.channel;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                FormRow {
+                    label: "New versions";
+                    Switch {
+                        text: "Check for new versions of App Manager";
+                        checked <=> SettingsState.self-update-check;
+                        toggled => { SettingsState.changed(); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    if SelfUpdateState.available != "" && SelfUpdateState.can-install: Button {
+                        text: "Update to " + SelfUpdateState.available;
+                        icon: Icons.download;
+                        primary: true;
+                        enabled: !SelfUpdateState.busy;
+                        clicked => { SelfUpdateState.install(); }
+                    }
+                    if SelfUpdateState.available != "": Button {
+                        text: "What's new";
+                        icon: Icons.link;
+                        clicked => { SelfUpdateState.open-notes(); }
+                    }
+                    Button {
+                        text: "Check now";
+                        icon: Icons.refresh;
+                        enabled: !SelfUpdateState.busy;
+                        clicked => { SelfUpdateState.check(); }
+                    }
+                }
+                if SelfUpdateState.status != "": Text {
+                    text: SelfUpdateState.status;
+                    wrap: word-wrap;
+                    font-size: 12px;
+                    color: SelfUpdateState.status-error ? Theme.danger : Theme.text-secondary;
+                }
+            }
+
+            Section {
+                title: "Appearance";
+                FormRow {
+                    label: "Theme";
+                    ComboBox {
+                        model: ["System", "Light", "Dark"];
+                        current-index <=> SettingsState.theme-index;
+                        selected => { SettingsState.changed(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+
+            Section {
+                title: "Updates";
+                FormRow {
+                    label: "Automatic checks";
+                    ComboBox {
+                        model: ["Off — only when I click Check", "Check and show updates", "Check and install updates"];
+                        current-index <=> SettingsState.auto-update-index;
+                        selected => { SettingsState.changed(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                FormRow {
+                    label: "Check every (hours)";
+                    SpinBox {
+                        minimum: 1;
+                        maximum: 168;
+                        value <=> SettingsState.interval-hours;
+                        edited => { SettingsState.changed(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Hint {
+                    text: "Each source can install its updates automatically or only show them (Sources tab), and so can each app (Edit entry); both win over this setting. Checks and installs only happen while App Manager is running, also when it is in the tray.";
+                }
+            }
+
+            if SettingsState.desktop-supported: Section {
+                title: "Background";
+                FormRow {
+                    label: "Close button";
+                    Switch {
+                        text: "Keep running in the tray, so scheduled checks go on";
+                        checked <=> SettingsState.close-to-tray;
+                        toggled => { SettingsState.changed(); }
+                    }
+                }
+                FormRow {
+                    label: "Start with Windows";
+                    Switch {
+                        text: "Start in the tray when I sign in";
+                        checked <=> SettingsState.autostart;
+                        toggled => { SettingsState.autostart-toggled(self.checked); }
+                    }
+                }
+                FormRow {
+                    label: "Notifications";
+                    Switch {
+                        text: "Tell me about new updates and automatic installs";
+                        checked <=> SettingsState.notifications;
+                        toggled => { SettingsState.changed(); }
+                    }
+                }
+            }
+
+            Section {
+                title: "Your corrections";
+                Hint {
+                    text: "Export saves every edited entry and added GitHub app to a JSON file, for backup or another PC.";
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Button {
+                        text: "Export…";
+                        clicked => { SettingsState.export-data(); }
+                    }
+                    Button {
+                        text: "Import…";
+                        clicked => { SettingsState.import-data(); }
+                    }
+                    Button {
+                        text: "Open data folder";
+                        icon: Icons.folder;
+                        colorize-icon: true;
+                        clicked => { SettingsState.open-data-folder(); }
+                    }
+                }
+                Hint {
+                    text: "Data folder: " + SettingsState.data-folder;
+                }
+            }
+        }
+
+        if SettingsState.tab == 1: VerticalLayout {
+            spacing: 12px;
+            Hint {
+                text: "Turn sources on or off, and choose how their apps are updated. What you set for one app in Edit entry wins over these defaults.";
                 font-size: 12px;
-                color: SelfUpdateState.status-error ? Theme.danger : Theme.text-secondary;
             }
-        }
 
-        Section {
-            title: "Appearance";
-            FormRow {
-                label: "Theme";
-                ComboBox {
-                    model: ["System", "Light", "Dark"];
-                    current-index <=> SettingsState.theme-index;
-                    selected => { SettingsState.changed(); }
+            SourceCard {
+                name: "WinGet";
+                description: "Apps WinGet knows, including Microsoft Store apps. Also searched on Explore.";
+                warning: AppState.winget-available ? "" : "WinGet was not found on this PC.";
+                enabled <=> SettingsState.winget-enabled;
+                toggled => { SettingsState.changed(); }
+                if SettingsState.winget-enabled: VerticalLayout {
+                    spacing: 10px;
+                    UpdatesRow { value <=> SettingsState.winget-updates; }
+                    FormRow {
+                        label: "Install new apps for";
+                        ComboBox {
+                            width: 300px;
+                            model: ["What the package prefers", "Only me", "All users"];
+                            current-index <=> SettingsState.winget-scope;
+                            selected => { SettingsState.changed(); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    Hint { text: "Used when you install from Explore or a list. \"All users\" asks for administrator approval."; }
                 }
-                Rectangle { horizontal-stretch: 1; }
             }
-        }
 
-        Section {
-            title: "Updates";
-            FormRow {
-                label: "Automatic checks";
-                ComboBox {
-                    model: ["Off — only when I click Check", "Check and show updates", "Check and install updates"];
-                    current-index <=> SettingsState.auto-update-index;
-                    selected => { SettingsState.changed(); }
-                }
-                Rectangle { horizontal-stretch: 1; }
+            SourceCard {
+                name: "Microsoft Store / MSIX";
+                icon: Icons.monitor;
+                description: "Show MSIX packages. Many are part of Windows. Store apps update through WinGet.";
+                enabled <=> SettingsState.show-msix;
+                has-options: false;
+                toggled => { SettingsState.changed(); }
             }
-            FormRow {
-                label: "Check every (hours)";
-                SpinBox {
-                    minimum: 1;
-                    maximum: 168;
-                    value <=> SettingsState.interval-hours;
-                    edited => { SettingsState.changed(); }
-                }
-                Rectangle { horizontal-stretch: 1; }
-            }
-            Hint {
-                text: "Apps set to \"Automatic\" in Edit entry are updated on every scheduled check, even when this is set to show only. Checks and installs only happen while App Manager is running, also when it is in the tray.";
-            }
-        }
 
-        if SettingsState.desktop-supported: Section {
-            title: "Background";
-            FormRow {
-                label: "Close button";
-                Switch {
-                    text: "Keep running in the tray, so scheduled checks go on";
-                    checked <=> SettingsState.close-to-tray;
-                    toggled => { SettingsState.changed(); }
+            SourceCard {
+                name: "Scoop";
+                description: "Apps installed with Scoop. Global apps ask for administrator approval when updated.";
+                warning: AppState.scoop-available ? "" : "Scoop was not found on this PC.";
+                enabled <=> SettingsState.scoop-enabled;
+                toggled => { SettingsState.changed(); }
+                if SettingsState.scoop-enabled: VerticalLayout {
+                    spacing: 10px;
+                    UpdatesRow { value <=> SettingsState.scoop-updates; }
+                    FormRow {
+                        label: "Buckets";
+                        Switch {
+                            text: "Update Scoop and its buckets before checking (at most once an hour)";
+                            checked <=> SettingsState.scoop-buckets;
+                            toggled => { SettingsState.changed(); }
+                        }
+                    }
                 }
             }
-            FormRow {
-                label: "Start with Windows";
-                Switch {
-                    text: "Start in the tray when I sign in";
-                    checked <=> SettingsState.autostart;
-                    toggled => { SettingsState.autostart-toggled(self.checked); }
-                }
-            }
-            FormRow {
-                label: "Notifications";
-                Switch {
-                    text: "Tell me about new updates and automatic installs";
-                    checked <=> SettingsState.notifications;
-                    toggled => { SettingsState.changed(); }
-                }
-            }
-        }
 
-        Section {
-            title: "Sources";
-            FormRow {
-                label: "WinGet";
-                Switch {
-                    text: AppState.winget-available ? "Enabled" : "Enabled (WinGet was not found)";
-                    checked <=> SettingsState.winget-enabled;
-                    toggled => { SettingsState.changed(); }
+            SourceCard {
+                name: "Chocolatey";
+                description: "Packages installed with Chocolatey. Updates ask for administrator approval once per run.";
+                warning: AppState.choco-available ? "" : "Chocolatey was not found on this PC.";
+                enabled <=> SettingsState.choco-enabled;
+                toggled => { SettingsState.changed(); }
+                if SettingsState.choco-enabled: VerticalLayout {
+                    spacing: 10px;
+                    UpdatesRow { value <=> SettingsState.choco-updates; }
+                    FormRow {
+                        label: "Versions";
+                        Switch {
+                            text: "Offer pre-release versions";
+                            checked <=> SettingsState.choco-prereleases;
+                            toggled => { SettingsState.changed(); }
+                        }
+                    }
                 }
             }
-            FormRow {
-                label: "Scoop";
-                Switch {
-                    text: AppState.scoop-available ? "Enabled" : "Enabled (Scoop was not found)";
-                    checked <=> SettingsState.scoop-enabled;
-                    toggled => { SettingsState.changed(); }
-                }
-            }
-            FormRow {
-                label: "Chocolatey";
-                Switch {
-                    text: AppState.choco-available ? "Enabled (updates ask for administrator approval)" : "Enabled (Chocolatey was not found)";
-                    checked <=> SettingsState.choco-enabled;
-                    toggled => { SettingsState.changed(); }
-                }
-            }
-            FormRow {
-                label: "Cargo";
-                Switch {
-                    text: AppState.cargo-available ? "Enabled (apps installed with cargo install)" : "Enabled (Cargo was not found)";
-                    checked <=> SettingsState.cargo-enabled;
-                    toggled => { SettingsState.changed(); }
-                }
-            }
-            FormRow {
-                label: "npm";
-                Switch {
-                    text: AppState.npm-available ? "Enabled (global packages)" : "Enabled (npm was not found)";
-                    checked <=> SettingsState.npm-enabled;
-                    toggled => { SettingsState.changed(); }
-                }
-            }
-            FormRow {
-                label: "pip";
-                Switch {
-                    text: AppState.pip-available ? "Enabled (top-level packages of the default Python)" : "Enabled (pip was not found)";
-                    checked <=> SettingsState.pip-enabled;
-                    toggled => { SettingsState.changed(); }
-                }
-            }
-            FormRow {
-                label: "Microsoft Store / MSIX";
-                Switch {
-                    text: "Show MSIX packages (many are part of Windows)";
-                    checked <=> SettingsState.show-msix;
-                    toggled => { SettingsState.changed(); }
-                }
-            }
-            FormRow {
-                label: "GitHub";
-                Switch {
-                    text: "Enabled (apps linked to a GitHub repo, Add GitHub app, GitHub on Explore)";
-                    checked <=> SettingsState.github-enabled;
-                    toggled => { SettingsState.changed(); }
-                }
-            }
-            if SettingsState.github-enabled: FormRow {
-                label: "GitHub token";
-                LineEdit {
-                    input-type: password;
-                    text <=> SettingsState.github-token;
-                    placeholder-text: "optional personal access token (no scopes needed)";
-                    edited => { SettingsState.changed(); }
-                }
-            }
-            if SettingsState.github-enabled: Hint {
-                text: "Without a token you can add your own GitHub apps and keep them updated; GitHub allows 60 checks per hour. A token also lets Explore browse GitHub apps, and raises the limit to 5000. A fine-grained token with no permissions is enough; it gives access to your private repos when granted. The token is kept in Windows Credential Manager, not in the settings file.";
-            }
-        }
 
-        Section {
-            title: "Your corrections";
-            Hint {
-                text: "Export saves every edited entry and added GitHub app to a JSON file, for backup or another PC.";
+            SourceCard {
+                name: "Cargo";
+                description: "Programs installed with cargo install.";
+                warning: AppState.cargo-available ? "" : "Cargo was not found on this PC.";
+                enabled <=> SettingsState.cargo-enabled;
+                toggled => { SettingsState.changed(); }
+                if SettingsState.cargo-enabled: UpdatesRow { value <=> SettingsState.cargo-updates; }
             }
-            HorizontalLayout {
-                spacing: 8px;
-                alignment: start;
-                Button {
-                    text: "Export…";
-                    clicked => { SettingsState.export-data(); }
-                }
-                Button {
-                    text: "Import…";
-                    clicked => { SettingsState.import-data(); }
-                }
-                Button {
-                    text: "Open data folder";
-                    icon: Icons.folder;
-                    colorize-icon: true;
-                    clicked => { SettingsState.open-data-folder(); }
-                }
+
+            SourceCard {
+                name: "npm";
+                description: "Global npm packages.";
+                warning: AppState.npm-available ? "" : "npm was not found on this PC.";
+                enabled <=> SettingsState.npm-enabled;
+                toggled => { SettingsState.changed(); }
+                if SettingsState.npm-enabled: UpdatesRow { value <=> SettingsState.npm-updates; }
             }
-            Hint {
-                text: "Data folder: " + SettingsState.data-folder;
+
+            SourceCard {
+                name: "pip";
+                description: "Top-level packages of the default Python.";
+                warning: AppState.pip-available ? "" : "pip was not found on this PC.";
+                enabled <=> SettingsState.pip-enabled;
+                toggled => { SettingsState.changed(); }
+                if SettingsState.pip-enabled: UpdatesRow { value <=> SettingsState.pip-updates; }
+            }
+
+            SourceCard {
+                name: "GitHub";
+                icon: Icons.branch;
+                description: "Apps linked to a GitHub repo, Add GitHub app, and GitHub on Explore.";
+                enabled <=> SettingsState.github-enabled;
+                toggled => { SettingsState.changed(); }
+                if SettingsState.github-enabled: VerticalLayout {
+                    spacing: 10px;
+                    FormRow {
+                        label: "Token";
+                        LineEdit {
+                            input-type: password;
+                            text <=> SettingsState.github-token;
+                            placeholder-text: "optional personal access token (no scopes needed)";
+                            edited => { SettingsState.changed(); }
+                        }
+                    }
+                    Hint {
+                        text: "Without a token you can add your own GitHub apps and keep them updated; GitHub allows 60 checks per hour. A token also lets Explore browse GitHub apps, and raises the limit to 5000. A fine-grained token with no permissions is enough; it gives access to your private repos when granted. The token is kept in Windows Credential Manager, not in the settings file.";
+                    }
+                    UpdatesRow { value <=> SettingsState.github-updates; }
+                    Text {
+                        text: "New GitHub apps";
+                        font-weight: 600;
+                    }
+                    FormRow {
+                        label: "Portable apps go to";
+                        LineEdit {
+                            text <=> SettingsState.github-folder;
+                            placeholder-text: "%LOCALAPPDATA%\\Programs";
+                            edited => { SettingsState.changed(); }
+                        }
+                        Button {
+                            text: "Browse…";
+                            clicked => { SettingsState.browse-github-folder(); }
+                        }
+                    }
+                    FormRow {
+                        label: "Shortcuts";
+                        CheckBox {
+                            text: "Start menu";
+                            checked <=> SettingsState.github-start-menu;
+                            toggled => { SettingsState.changed(); }
+                        }
+                        CheckBox {
+                            text: "Desktop";
+                            checked <=> SettingsState.github-desktop;
+                            toggled => { SettingsState.changed(); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    FormRow {
+                        label: "Releases";
+                        CheckBox {
+                            text: "Include pre-releases";
+                            checked <=> SettingsState.github-prereleases;
+                            toggled => { SettingsState.changed(); }
+                        }
+                        CheckBox {
+                            text: "Verify downloads with checksums";
+                            checked <=> SettingsState.github-verify;
+                            toggled => { SettingsState.changed(); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    Hint { text: "Each app gets its own folder inside. The install dialog and Edit entry can change all of this for one app."; }
+                }
             }
         }
     }

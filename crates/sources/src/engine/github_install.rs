@@ -81,10 +81,17 @@ impl InstallAs {
     }
 }
 
-/// `%LOCALAPPDATA%\Programs\<Name>`, where per-user programs go.
-pub fn default_portable_folder(name: &str) -> String {
-    let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| r"C:\Tools".into());
-    format!(r"{base}\Programs\{}", asset_pick::safe_file_name(name))
+/// `<folder for portable apps>\<Name>`: by default `%LOCALAPPDATA%\Programs`,
+/// where per-user programs go.
+pub fn default_portable_folder(defaults: &am_core::settings::GithubDefaults, name: &str) -> String {
+    let base = match defaults.folder.trim() {
+        "" => {
+            let local = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| r"C:\Tools".into());
+            format!(r"{local}\Programs")
+        }
+        folder => expand_env(folder).trim_end_matches(['\\', '/']).to_string(),
+    };
+    format!(r"{base}\{}", asset_pick::safe_file_name(name))
 }
 
 /// What to install from a looked-up release, and how.
@@ -99,6 +106,9 @@ pub struct InstallChoice {
     pub desktop: bool,
     pub register: bool,
     pub auto_update: bool,
+    /// From the GitHub defaults in Settings.
+    pub include_prereleases: bool,
+    pub verify_checksums: bool,
 }
 
 /// Turns a choice into an install request, or says what is missing.
@@ -127,8 +137,8 @@ pub fn plan_install(preview: &InstallPreview, choice: &InstallChoice) -> Result<
         asset_pattern: asset_pick::pattern_for(&candidate.asset.name, &preview.release.version()),
         install_dir: if portable || choice.install_as == InstallAs::Msix { String::new() } else { folder },
         method,
-        include_prereleases: false,
-        verify_checksums: true,
+        include_prereleases: choice.include_prereleases,
+        verify_checksums: choice.verify_checksums,
         portable: am_core::PortableSetup {
             start_menu: portable && choice.start_menu,
             desktop: portable && choice.desktop,
@@ -143,7 +153,11 @@ pub fn plan_install(preview: &InstallPreview, choice: &InstallChoice) -> Result<
 /// How an app of a list is installed: the download its pattern names (else
 /// the best one), the method it names (else the download's own), and its
 /// folder with variables expanded (else the default for portable apps).
-pub fn list_choice(preview: &InstallPreview, app: &am_core::lists::ListApp) -> Result<InstallChoice, String> {
+pub fn list_choice(
+    preview: &InstallPreview,
+    app: &am_core::lists::ListApp,
+    defaults: &am_core::settings::GithubDefaults,
+) -> Result<InstallChoice, String> {
     if preview.candidates.is_empty() {
         return Err(format!("the latest release of {} has no download for this PC", preview.repo));
     }
@@ -166,7 +180,7 @@ pub fn list_choice(preview: &InstallPreview, app: &am_core::lists::ListApp) -> R
     let folder = if !app.folder.is_empty() {
         expand_env(&app.folder)
     } else if install_as.is_portable() {
-        default_portable_folder(&name)
+        default_portable_folder(defaults, &name)
     } else {
         String::new()
     };
@@ -179,6 +193,8 @@ pub fn list_choice(preview: &InstallPreview, app: &am_core::lists::ListApp) -> R
         desktop: app.desktop,
         register: true,
         auto_update: false,
+        include_prereleases: defaults.include_prereleases,
+        verify_checksums: defaults.verify_checksums,
     })
 }
 
@@ -527,20 +543,33 @@ mod tests {
         let p = preview(&[("tool-1.2-win-x64.zip", AssetKind::Zip), ("tool-setup-1.2.exe", AssetKind::Installer)]);
 
         // No saved settings: the best download, portable into the default folder.
-        let choice = list_choice(&p, &ListApp::github("o/tool", "Tool")).unwrap();
+        let defaults = am_core::settings::GithubDefaults::default();
+        let choice = list_choice(&p, &ListApp::github("o/tool", "Tool"), &defaults).unwrap();
         assert_eq!((choice.asset_index, choice.install_as), (0, InstallAs::Zip));
-        assert_eq!(choice.folder, default_portable_folder("Tool"));
+        assert_eq!(choice.folder, default_portable_folder(&defaults, "Tool"));
         assert!(choice.start_menu && !choice.desktop && choice.register);
+        assert!(choice.verify_checksums && !choice.include_prereleases);
+
+        // The defaults from Settings: another folder for portable apps.
+        let base = std::env::temp_dir().join("Apps");
+        let own = am_core::settings::GithubDefaults {
+            folder: format!("{}\\", base.display()),
+            include_prereleases: true,
+            ..Default::default()
+        };
+        let choice = list_choice(&p, &ListApp::github("o/tool", "Tool"), &own).unwrap();
+        assert_eq!(choice.folder, format!(r"{}\Tool", base.display()));
+        assert!(choice.include_prereleases);
 
         // The saved pattern picks the asset; a method that does not fit it is ignored.
         let mut app = ListApp::github("o/tool", "Tool");
         app.asset_pattern = "tool-setup-*.exe".into();
         app.install_as = "msi".into();
-        let choice = list_choice(&p, &app).unwrap();
+        let choice = list_choice(&p, &app, &defaults).unwrap();
         assert_eq!((choice.asset_index, choice.install_as), (1, InstallAs::Installer));
         assert_eq!(choice.folder, "", "installers choose their own folder");
 
         let empty = preview(&[]);
-        assert!(list_choice(&empty, &app).is_err());
+        assert!(list_choice(&empty, &app, &defaults).is_err());
     }
 }
