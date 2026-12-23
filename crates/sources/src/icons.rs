@@ -442,51 +442,54 @@ pub fn resolve_with(
     let mut used = HashSet::new();
     for pkg in packages {
         let image = match source_for(pkg, msix, shortcuts) {
-            Some(Source::Image(path)) => Some(path),
-            Some(source @ (Source::Resource { .. } | Source::Shortcut(_))) => {
-                let (file, index) = match &source {
-                    Source::Resource { file, index } => (file.clone(), *index),
-                    Source::Shortcut(lnk) => (lnk.clone(), i32::MIN),
-                    Source::Image(_) => unreachable!(),
-                };
-                let key = cache_key(&file, index);
-                let png = cache_dir.join(format!("{key}.png"));
-                let none = cache_dir.join(format!("{key}.none"));
-                used.insert(png.clone());
-                used.insert(none.clone());
-                if png.is_file() {
-                    Some(png)
-                } else if none.is_file() {
-                    None
-                } else {
-                    let icon = match &source {
-                        Source::Shortcut(lnk) => extract_shortcut(lnk),
-                        _ => extract(&file, index),
-                    };
-                    match icon.and_then(|rgba| save_png(&png, &rgba).ok()) {
-                        Some(()) => Some(png),
-                        None => {
-                            // Not again until the file changes.
-                            let _ = std::fs::write(&none, b"");
-                            None
-                        }
-                    }
-                }
-            }
+            Some(source) => cached(&source, cache_dir, &mut used),
             None => None,
         };
         if let Some(image) = image {
             out.insert(pkg.fingerprint.clone(), image);
         }
     }
-    if let Ok(entries) = std::fs::read_dir(cache_dir) {
-        for path in entries.flatten().map(|e| e.path()) {
-            if !used.contains(&path) {
-                let _ = std::fs::remove_file(path);
-            }
-        }
-    }
+    prune(cache_dir, &used);
     out
+}
+
+/// The image file of an icon, extracted into `cache_dir` the first time.
+/// The cache files it needs are added to `used`, for [`prune`].
+pub(crate) fn cached(source: &Source, cache_dir: &Path, used: &mut HashSet<PathBuf>) -> Option<PathBuf> {
+    let (file, index) = match source {
+        Source::Image(path) => return Some(path.clone()),
+        Source::Resource { file, index } => (file, *index),
+        Source::Shortcut(lnk) => (lnk, i32::MIN),
+    };
+    let key = cache_key(file, index);
+    let png = cache_dir.join(format!("{key}.png"));
+    let none = cache_dir.join(format!("{key}.none"));
+    used.insert(png.clone());
+    used.insert(none.clone());
+    if png.is_file() {
+        return Some(png);
+    }
+    if none.is_file() {
+        return None;
+    }
+    let icon = match source {
+        Source::Shortcut(lnk) => extract_shortcut(lnk),
+        _ => extract(file, index),
+    };
+    if icon.and_then(|rgba| save_png(&png, &rgba).ok()).is_some() {
+        return Some(png);
+    }
+    // Not again until the file changes.
+    let _ = std::fs::write(&none, b"");
+    None
+}
+
+/// Removes the cache files that are not `used` any more.
+pub(crate) fn prune(cache_dir: &Path, used: &HashSet<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(cache_dir) else { return };
+    for path in entries.flatten().map(|e| e.path()).filter(|p| !used.contains(p)) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// An icon as square RGBA pixels.

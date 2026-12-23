@@ -233,3 +233,65 @@ export component Panel inherits Rectangle {
     drop-shadow-color: #00000040;
     drop-shadow-offset-y: 4px;
 }
+
+/// An on/off switch that shows `checked` and only asks to change it: whether
+/// the change works is up to the listener.
+export component Toggle inherits Rectangle {
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    in property <string> label;
+    callback toggled(on: bool);
+    width: 40px;
+    height: 20px;
+    border-radius: 10px;
+    border-width: checked ? 0px : 1px;
+    border-color: keys.has-focus ? Theme.accent : Theme.text-tertiary;
+    background: checked ? Theme.accent : touch.has-hover ? Theme.hover : transparent;
+    opacity: enabled ? 1 : 0.45;
+    accessible-role: switch;
+    accessible-label: label;
+    accessible-checkable: true;
+    accessible-checked: checked;
+    accessible-enabled: enabled;
+    accessible-action-default => { flip(); }
+
+    function flip() {
+        if (root.enabled) {
+            root.toggled(!root.checked);
+        }
+    }
+
+    keys := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) {
+                root.flip();
+                return accept;
+            }
+            reject
+        }
+    }
+    if keys.has-focus: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        border-radius: 13px;
+        border-width: 1.5px;
+        border-color: Theme.text;
+    }
+    Rectangle {
+        x: root.checked ? root.width - self.width - 4px : 4px;
+        y: 4px;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: root.checked ? Theme.accent-text : Theme.text-secondary;
+        animate x { duration: 120ms; easing: ease-out; }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.flip(); }
+    }
+}

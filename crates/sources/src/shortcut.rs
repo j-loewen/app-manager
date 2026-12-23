@@ -8,6 +8,9 @@ pub enum Place {
     /// The user's Start menu (`…\Start Menu\Programs`).
     StartMenu,
     Desktop,
+    /// What starts with Windows, for the user and for all users.
+    Startup,
+    CommonStartup,
 }
 
 /// The `.lnk` file for an app named `name` in `place`.
@@ -16,12 +19,17 @@ pub fn link_path(place: Place, name: &str) -> anyhow::Result<PathBuf> {
 }
 
 #[cfg(windows)]
-fn folder(place: Place) -> anyhow::Result<PathBuf> {
+pub(crate) fn folder(place: Place) -> anyhow::Result<PathBuf> {
     use windows::Win32::System::Com::CoTaskMemFree;
-    use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Programs, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    use windows::Win32::UI::Shell::{
+        FOLDERID_CommonStartup, FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_Startup, KF_FLAG_DEFAULT,
+        SHGetKnownFolderPath,
+    };
     let id = match place {
         Place::StartMenu => &FOLDERID_Programs,
         Place::Desktop => &FOLDERID_Desktop,
+        Place::Startup => &FOLDERID_Startup,
+        Place::CommonStartup => &FOLDERID_CommonStartup,
     };
     // SAFETY: the returned string is read once and freed with CoTaskMemFree.
     unsafe {
@@ -39,8 +47,42 @@ fn folder(_place: Place) -> anyhow::Result<PathBuf> {
 
 /// Creates (or replaces) a shortcut at `link` that starts `target` in its
 /// own folder. Blocking: call it off the async runtime.
-#[cfg(windows)]
 pub fn create(link: &Path, target: &Path, description: &str) -> anyhow::Result<()> {
+    create_with(link, target, "", description)
+}
+
+/// Where a shortcut leads: its target (empty for Store apps and shell
+/// folders) and arguments. Does not search for a moved target.
+#[cfg(windows)]
+pub fn read(link: &Path) -> anyhow::Result<(PathBuf, String)> {
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile,
+        STGM_READ,
+    };
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    use windows::core::{HSTRING, Interface};
+    let text = |buf: &[u16]| String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(0)]);
+    // SAFETY: as in `create_with`; the buffers' lengths go with them.
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let result = (|| -> windows::core::Result<(PathBuf, String)> {
+            let shell_link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            shell_link.cast::<IPersistFile>()?.Load(&HSTRING::from(link.as_os_str()), STGM_READ)?;
+            let (mut path, mut args) = ([0u16; 1024], [0u16; 4096]);
+            shell_link.GetPath(&mut path, std::ptr::null_mut(), 0)?;
+            shell_link.GetArguments(&mut args)?;
+            Ok((PathBuf::from(text(&path)), text(&args)))
+        })();
+        if init.is_ok() {
+            CoUninitialize();
+        }
+        Ok(result?)
+    }
+}
+
+/// [`create`] with arguments for the target.
+#[cfg(windows)]
+pub fn create_with(link: &Path, target: &Path, args: &str, description: &str) -> anyhow::Result<()> {
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile,
     };
@@ -60,6 +102,9 @@ pub fn create(link: &Path, target: &Path, description: &str) -> anyhow::Result<(
             if let Some(dir) = target.parent() {
                 shell_link.SetWorkingDirectory(&HSTRING::from(dir.as_os_str()))?;
             }
+            if !args.is_empty() {
+                shell_link.SetArguments(&HSTRING::from(args))?;
+            }
             shell_link.SetDescription(&HSTRING::from(description))?;
             shell_link.SetIconLocation(&HSTRING::from(target.as_os_str()), 0)?;
             let file: IPersistFile = shell_link.cast()?;
@@ -74,7 +119,7 @@ pub fn create(link: &Path, target: &Path, description: &str) -> anyhow::Result<(
 }
 
 #[cfg(not(windows))]
-pub fn create(_link: &Path, _target: &Path, _description: &str) -> anyhow::Result<()> {
+pub fn create_with(_link: &Path, _target: &Path, _args: &str, _description: &str) -> anyhow::Result<()> {
     anyhow::bail!("shortcuts are only created on Windows")
 }
 

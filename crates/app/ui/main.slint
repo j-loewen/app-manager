@@ -1,13 +1,14 @@
 import { Button, LineEdit, CheckBox, ScrollView, Spinner, Palette } from "std-widgets.slint";
-import { AppItem, AppState, ConfirmState, EditState, ExploreItem, ExploreState, FixesState, FixItem, HistoryItem, InstallState, ListEntry, ListNav, ListsState, Icons, OpItem, OpsState, RunningState, SelfUpdateState, SettingsState, Theme } from "globals.slint";
+import { AppItem, AppState, AutostartApp, AutostartItem, AutostartState, ConfirmState, EditState, ExploreItem, ExploreState, FixesState, FixItem, HistoryItem, InstallState, ListEntry, ListNav, ListsState, Icons, OpItem, OpsState, RunningState, SelfUpdateState, SettingsState, Theme } from "globals.slint";
 import { IconButton, MenuRow, NavButton, Panel } from "controls.slint";
 import { AppGrid, AppList, EmptyState, ProgressLine } from "apps.slint";
 import { ConfirmDialog, EditDialog, FixesDialog, InstallDialog, LogDialog, RunningDialog } from "dialogs.slint";
 import { HistoryPage, SettingsPage } from "pages.slint";
+import { AutostartAddDialog, AutostartPage } from "autostart.slint";
 import { ExplorePage } from "explore.slint";
 import { ImportPreviewDialog, ListEditDialog, ListPage, ListPickDialog } from "lists.slint";
 
-export { AppState, EditState, ExploreItem, ExploreState, FixesState, FixItem, InstallState, ListEntry, ListNav, ListsState, SettingsState, ConfirmState, RunningState, SelfUpdateState, OpsState, AppItem, HistoryItem, OpItem }
+export { AppState, AutostartApp, AutostartItem, AutostartState, EditState, ExploreItem, ExploreState, FixesState, FixItem, InstallState, ListEntry, ListNav, ListsState, SettingsState, ConfirmState, RunningState, SelfUpdateState, OpsState, AppItem, HistoryItem, OpItem }
 
 component Header inherits HorizontalLayout {
     /// Ctrl+F: focus the search box with its text selected.
@@ -116,6 +117,13 @@ component Sidebar inherits Rectangle {
             badge: AppState.count-ignored;
             selected: AppState.page == "ignored";
             clicked => { AppState.page = "ignored"; root.navigate(); }
+        }
+        NavButton {
+            icon: Icons.power;
+            label: "Autostart";
+            badge: AutostartState.count;
+            selected: AppState.page == "autostart";
+            clicked => { AppState.page = "autostart"; root.navigate(); AutostartState.rescan(); }
         }
 
         // Lists scroll when the window is short.
@@ -255,8 +263,8 @@ component Footer inherits Rectangle {
         spacing: 4px;
 
         Text {
-            property <int> count: AppState.page.starts-with("list:") ? ListsState.entries.length : AppState.apps.length;
-            text: (self.count == 1 ? "1 item" : self.count + " items") + (AppState.filtered-out > 0 && !AppState.page.starts-with("list:") ? " · " + AppState.filtered-out + " filtered out" : "");
+            property <int> count: AppState.page.starts-with("list:") ? ListsState.entries.length : AppState.page == "autostart" ? AutostartState.items.length : AppState.apps.length;
+            text: (self.count == 1 ? "1 item" : self.count + " items") + (AppState.filtered-out > 0 && AppState.page != "autostart" && !AppState.page.starts-with("list:") ? " · " + AppState.filtered-out + " filtered out" : "");
             vertical-alignment: center;
             color: Theme.text-secondary;
             font-size: 12px;
@@ -380,8 +388,9 @@ component Footer inherits Rectangle {
 
 component ContentArea inherits Rectangle {
     callback open-menu(item: AppItem, x: length, y: length);
+    callback open-autostart-menu(item: AutostartItem, x: length, y: length);
     callback select(index: int);
-    out property <bool> app-page: AppState.page != "history" && AppState.page != "settings" && AppState.page != "explore" && !AppState.page.starts-with("list:");
+    out property <bool> app-page: AppState.page != "history" && AppState.page != "settings" && AppState.page != "explore" && AppState.page != "autostart" && !AppState.page.starts-with("list:");
     border-radius: Theme.radius;
     background: Theme.surface;
     border-width: 1px;
@@ -404,6 +413,9 @@ component ContentArea inherits Rectangle {
         select(i) => { root.select(i); }
     }
     if AppState.page == "explore": ExplorePage { }
+    if AppState.page == "autostart": AutostartPage {
+        open-menu(item, x, y) => { root.open-autostart-menu(item, x, y); }
+    }
     if AppState.page.starts-with("list:"): ListPage { }
     if AppState.page == "history": HistoryPage { }
     if AppState.page == "settings": SettingsPage { }
@@ -465,6 +477,10 @@ export component MainWindow inherits Window {
                 if (AppState.count-updates > 0 && !AppState.busy) {
                     AppState.update-all();
                 }
+                return accept;
+            }
+            if (event.text == Key.F5 && AppState.page == "autostart") {
+                AutostartState.rescan();
                 return accept;
             }
             if (event.text == Key.F5) {
@@ -550,6 +566,12 @@ export component MainWindow inherits Window {
                         root.menu-x = min(x - 190px, root.width - 236px);
                         root.menu-y = min(y + 2px, root.height - 322px);
                         app-menu.show();
+                    }
+                    open-autostart-menu(item, x, y) => {
+                        AutostartState.menu-item = item;
+                        root.menu-x = min(x - 170px, root.width - 216px);
+                        root.menu-y = min(y + 2px, root.height - 120px);
+                        autostart-menu.show();
                     }
                 }
             }
@@ -663,6 +685,53 @@ export component MainWindow inherits Window {
                 }
             }
         }
+    }
+
+    autostart-menu := PopupWindow {
+        x: root.menu-x;
+        y: root.menu-y;
+        width: 206px;
+        Panel {
+            height: autostart-menu-layout.preferred-height;
+            autostart-menu-layout := VerticalLayout {
+                padding: 4px;
+                if AutostartState.menu-item.can-locate: MenuRow {
+                    icon: Icons.folder;
+                    text: "Open file location";
+                    clicked => {
+                        AutostartState.locate(AutostartState.menu-item.id);
+                        autostart-menu.close();
+                    }
+                }
+                if AutostartState.menu-item.command != "": MenuRow {
+                    icon: Icons.copy;
+                    text: "Copy command";
+                    clicked => {
+                        clipboard.text = AutostartState.menu-item.command;
+                        clipboard.select-all();
+                        clipboard.copy();
+                        autostart-menu.close();
+                    }
+                }
+                if AutostartState.menu-item.can-remove: MenuRow {
+                    icon: Icons.trash;
+                    danger: true;
+                    text: "Remove…";
+                    clicked => {
+                        AutostartState.remove(AutostartState.menu-item.id);
+                        autostart-menu.close();
+                    }
+                }
+            }
+        }
+    }
+
+    // Holds text on its way to the clipboard.
+    clipboard := TextInput {
+        width: 0px;
+        height: 0px;
+        visible: false;
+        read-only: true;
     }
 
     ops-menu := PopupWindow {
@@ -826,6 +895,7 @@ export component MainWindow inherits Window {
 
     if InstallState.open: InstallDialog { }
     if ListsState.edit-open: ListEditDialog { }
+    if AutostartState.add-open: AutostartAddDialog { }
     if ListsState.preview-open: ImportPreviewDialog { }
     if ListsState.pick-open: ListPickDialog { }
     if EditState.open: EditDialog { }

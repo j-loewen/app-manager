@@ -33,6 +33,24 @@ Apps that can be started have a **▶** button on their entry and **Open** at th
   - setups, uninstallers and redistributables;
   - programs inside Windows' own folders.
 
+## Autostart
+
+**Autostart** shows what starts when you sign in to Windows, wherever it is configured:
+
+| Place | Switch off | Remove |
+|---|---|---|
+| Registry (`Run`), yours and for all users | As Task Manager does it | Deletes the entry |
+| Startup folder, yours and for all users | As Task Manager does it | Moves the file to the Recycle Bin |
+| Store apps | As Task Manager does it | Not possible; Windows only lets them be switched off |
+| Scheduled tasks that run at sign-in or when the PC starts (Task Manager does not list these) | Disables the task | Deletes the task |
+| Registry (`RunOnce`) and group policies | Only shown | Only shown |
+
+- An app can have several entries; each is shown with its place. Removing an entry never uninstalls the app, and some apps create their entry again.
+- **Show system apps** adds what is part of Windows, mostly scheduled tasks. These entries are marked "System app"; they can be switched off after a warning, but not removed.
+- **Add app** takes an installed app, or a program, script or shortcut you browse to, with optional arguments. It puts a shortcut into your Startup folder. If the app already has an entry that is switched off, that one is switched on instead.
+- Windows asks for an administrator only when an entry needs it: those for all users and some scheduled tasks.
+- Changes are listed in History. Windows services are not shown.
+
 ## Filter
 
 The filter button in the footer chooses which apps **Installed** and **Updates** show:
@@ -196,7 +214,7 @@ Icons are extracted once at 64 px and cached as PNG files in `%LOCALAPPDATA%\App
 ## Tray and background (Windows)
 
 - Closing the window hides App Manager to the tray, so scheduled checks and automatic updates go on. The tray menu has Open, Check for updates, Update all and Quit; a left click opens the window. "Close button" in Settings turns this off.
-- "Start with Windows" in Settings starts App Manager in the tray when you sign in (`app-manager.exe --background`, in the `HKCU\…\Run` key). The first check runs 90 seconds after sign-in.
+- "Start with Windows" in Settings starts App Manager in the tray when you sign in (`app-manager.exe --background`, in the `HKCU\…\Run` key); it is the same switch as on the Autostart page and in Task Manager. The first check runs 90 seconds after sign-in.
 - While the window is hidden or minimized, a toast announces new updates (each version once) and the results of automatic updates. Clicking it opens the Updates page.
 - Only one App Manager runs per user: starting it again shows the running one. `app-manager.exe --quit` asks the running one to exit; the installer uses it before an upgrade and on uninstall.
 

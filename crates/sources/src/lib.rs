@@ -4,6 +4,7 @@
 pub mod arp;
 pub mod arp_register;
 pub mod asset_pick;
+pub mod autostart;
 pub mod cargo;
 pub mod chocolatey;
 pub mod credential;

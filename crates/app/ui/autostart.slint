@@ -1,0 +1,332 @@
+import { Button, CheckBox, LineEdit, ListView, Spinner } from "std-widgets.slint";
+import { AutostartApp, AutostartItem, AutostartState, AppState, Icons, Theme } from "globals.slint";
+import { Avatar, Chip, FormRow, Hint, IconButton, Panel, Toggle } from "controls.slint";
+
+component AutostartRow inherits Rectangle {
+    in property <AutostartItem> item;
+    callback open-menu(x: length, y: length);
+    height: 60px;
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Avatar {
+                letter: item.initial;
+                tint: item.tint;
+                icon: item.icon;
+                has-icon: item.has-icon;
+                size: 32px;
+                opacity: item.enabled ? 1 : 0.55;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 2px;
+            HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                Text {
+                    text: item.name;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    color: item.enabled ? Theme.text : Theme.text-secondary;
+                }
+                if item.system: Chip {
+                    text: "System app";
+                    fg: Theme.accent;
+                }
+                if item.missing: Chip {
+                    text: "File not found";
+                    fg: Theme.danger;
+                }
+            }
+            Text {
+                text: item.detail;
+                color: Theme.text-tertiary;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        Text {
+            text: item.place;
+            width: 170px;
+            color: Theme.text-secondary;
+            font-size: 12px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            width: 40px;
+            if item.busy: HorizontalLayout {
+                alignment: center;
+                Spinner {
+                    indeterminate: true;
+                    width: 18px;
+                    height: 18px;
+                }
+            }
+            if !item.busy: Toggle {
+                label: item.name + " starts with Windows";
+                checked: item.enabled;
+                enabled: item.can-switch;
+                toggled(on) => { AutostartState.switch(item.id, on); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            more := IconButton {
+                icon: Icons.more;
+                tooltip: "More";
+                enabled: !item.busy && (item.can-locate || item.command != "" || item.can-remove);
+                clicked => { root.open-menu(self.absolute-position.x, self.absolute-position.y + self.height); }
+            }
+        }
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.stroke;
+    }
+}
+
+export component AutostartPage inherits VerticalLayout {
+    callback open-menu(item: AutostartItem, x: length, y: length);
+
+    VerticalLayout {
+        padding: 16px;
+        padding-bottom: 12px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Text {
+                    text: "Autostart";
+                    font-size: 20px;
+                    font-weight: 600;
+                }
+                Text {
+                    text: "What starts when you sign in to Windows";
+                    color: Theme.text-secondary;
+                    overflow: elide;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                CheckBox {
+                    text: "Show system apps";
+                    checked <=> AutostartState.show-system;
+                    toggled => { AutostartState.show-system-changed(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Button {
+                    text: "Add app";
+                    icon: Icons.plus;
+                    colorize-icon: true;
+                    primary: true;
+                    clicked => { AutostartState.open-add(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: Icons.refresh;
+                    tooltip: "Refresh";
+                    enabled: !AutostartState.loading;
+                    clicked => { AutostartState.rescan(); }
+                }
+            }
+        }
+        if AutostartState.show-system: Rectangle {
+            border-radius: 6px;
+            background: Theme.hover;
+            HorizontalLayout {
+                padding: 10px;
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        source: Icons.info;
+                        width: 18px;
+                        height: 18px;
+                        colorize: Theme.accent;
+                    }
+                }
+                Text {
+                    text: "Entries marked \"System app\" are part of Windows, most of them scheduled tasks. Leave them on unless you know what they do. They can be switched off, but not removed.";
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    color: Theme.text-secondary;
+                }
+            }
+        }
+    }
+    Rectangle {
+        height: 1px;
+        background: Theme.stroke;
+    }
+    if AutostartState.items.length == 0: Text {
+        text: AutostartState.loading ? "Looking for what starts with Windows…" : AppState.search != "" ? "No entry matches \"" + AppState.search + "\"." : "Nothing starts with Windows.";
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        vertical-stretch: 1;
+        color: Theme.text-tertiary;
+    }
+    if AutostartState.items.length > 0: ListView {
+        vertical-stretch: 1;
+        for item in AutostartState.items: AutostartRow {
+            item: item;
+            open-menu(x, y) => { root.open-menu(item, x, y); }
+        }
+    }
+}
+
+component AppRow inherits Rectangle {
+    in property <AutostartApp> app;
+    in property <bool> selected;
+    callback clicked();
+    height: 40px;
+    border-radius: 4px;
+    background: selected ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: app.name;
+    accessible-action-default => { clicked(); }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Avatar {
+                letter: app.initial;
+                tint: app.tint;
+                icon: app.icon;
+                has-icon: app.has-icon;
+                size: 24px;
+            }
+        }
+        Text {
+            text: app.name;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        if selected: Image {
+            source: Icons.check;
+            width: 16px;
+            colorize: Theme.accent;
+        }
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+/// Choose an installed app or a file to start with Windows.
+export component AutostartAddDialog inherits Rectangle {
+    background: #00000066;
+    TouchArea { }
+    Panel {
+        width: min(520px, parent.width - 48px);
+        height: min(580px, parent.height - 48px);
+        VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            HorizontalLayout {
+                Text {
+                    text: "Start an app with Windows";
+                    font-size: 20px;
+                    font-weight: 600;
+                    horizontal-stretch: 1;
+                }
+                IconButton {
+                    icon: Icons.close;
+                    tooltip: "Close";
+                    clicked => { AutostartState.add-open = false; }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                LineEdit {
+                    placeholder-text: "Search installed apps";
+                    accessible-label: "Search installed apps";
+                    text <=> AutostartState.add-search;
+                    edited => { AutostartState.add-search-changed(); }
+                }
+                Button {
+                    text: "Browse…";
+                    icon: Icons.folder;
+                    colorize-icon: true;
+                    clicked => { AutostartState.add-browse(); }
+                }
+            }
+            if AutostartState.add-apps.length == 0: Text {
+                text: "No installed app found. Use Browse… to choose a program, script or shortcut.";
+                wrap: word-wrap;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                vertical-stretch: 1;
+                color: Theme.text-tertiary;
+            }
+            if AutostartState.add-apps.length > 0: ListView {
+                vertical-stretch: 1;
+                for app in AutostartState.add-apps: AppRow {
+                    app: app;
+                    selected: app.id == AutostartState.add-id;
+                    clicked => { AutostartState.add-pick(app.id); }
+                }
+            }
+            FormRow {
+                label: "Selected";
+                label-width: 90px;
+                Text {
+                    text: AutostartState.add-name == "" ? "Nothing yet" : AutostartState.add-name;
+                    color: AutostartState.add-name == "" ? Theme.text-tertiary : Theme.text;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+            }
+            FormRow {
+                label: "Arguments";
+                label-width: 90px;
+                LineEdit {
+                    text <=> AutostartState.add-args;
+                    enabled: !AutostartState.add-no-args;
+                    placeholder-text: AutostartState.add-no-args ? "Store apps do not take arguments" : "Optional, e.g. --minimized";
+                }
+            }
+            Hint {
+                text: "Adds a shortcut to your Startup folder. If the app has an entry that is switched off, that one is switched on.";
+            }
+            if AutostartState.add-error != "": Text {
+                text: AutostartState.add-error;
+                color: Theme.danger;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                Button {
+                    text: "Cancel";
+                    clicked => { AutostartState.add-open = false; }
+                }
+                Button {
+                    text: "Add";
+                    primary: true;
+                    enabled: AutostartState.add-name != "" && !AutostartState.add-busy;
+                    clicked => { AutostartState.add(); }
+                }
+            }
+        }
+    }
+}
