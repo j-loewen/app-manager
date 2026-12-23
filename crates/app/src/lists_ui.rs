@@ -57,6 +57,7 @@ fn entries(apps: &[ListApp], github: bool) -> Vec<ListEntry> {
             .map(|app| {
                 let key = app.key();
                 let (state, fp) = state_of(u, app, github);
+                let settled = fp.as_ref().is_some_and(|fp| u.settled.contains(fp));
                 let icon = fp.and_then(|fp| u.icons.get(&fp).cloned());
                 let (r, g, b) = view::tint(&app.name);
                 ListEntry {
@@ -68,6 +69,7 @@ fn entries(apps: &[ListApp], github: bool) -> Vec<ListEntry> {
                     has_icon: icon.is_some(),
                     icon: icon.unwrap_or_default(),
                     state,
+                    settled,
                 }
             })
             .collect()

@@ -23,6 +23,7 @@ component StateButton inherits HorizontalLayout {
         icon: Icons.download;
         colorize-icon: true;
         primary: true;
+        enabled: !AppState.scanning && !item.settled;
         clicked => { ExploreState.install(item.key); }
     }
     if item.state == 3: Button {
