@@ -1,5 +1,5 @@
 * text=auto eol=lf
 *.png binary
 *.ico binary
-*.iss text eol=crlf
+*.bmp binary
 packaging/icons/logo-original.svg -text

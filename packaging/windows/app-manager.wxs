@@ -1,0 +1,128 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The App Manager installer (app-manager-<version>-x64.msi), built by
+     package.ps1 with WiX 5. Installs for the current user, without an
+     administrator prompt, into %LOCALAPPDATA%\Programs\App Manager.
+     Silent: msiexec /i app-manager-<version>-x64.msi /qn
+     Another folder: INSTALLFOLDER="D:\Apps\App Manager" -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <!-- Never change UpgradeCode: it lets a new version replace the old one. -->
+  <Package Name="App Manager" Manufacturer="j-loewen" Version="$(Version)" Scope="perUser"
+           UpgradeCode="{3F66F85A-158E-4271-9DDD-3B507E6C3CE7}" InstallerVersion="500">
+    <SummaryInformation Description="App Manager $(DisplayVersion)" />
+
+    <!-- The old version is removed first. Prereleases have the same three
+         numbers as the final version, so equal versions upgrade too. -->
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of App Manager is already installed." />
+    <!-- Install every file, also when the old one has the same version. -->
+    <Property Id="REINSTALLMODE" Value="amus" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- The setup.exe of 0.3.x and older uses the same folder: its
+         uninstaller would later delete the files of this installer. -->
+    <Property Id="OLDSETUPUSER" Secure="yes">
+      <RegistrySearch Id="OldSetupUser" Root="HKCU" Type="raw" Name="UninstallString"
+        Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\{59E33F93-055A-4EB9-8DD1-71E3F823AE1D}_is1" />
+    </Property>
+    <Property Id="OLDSETUPMACHINE" Secure="yes">
+      <RegistrySearch Id="OldSetupMachine" Root="HKLM" Type="raw" Name="UninstallString"
+        Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\{59E33F93-055A-4EB9-8DD1-71E3F823AE1D}_is1" />
+    </Property>
+    <Launch Condition="Installed OR NOT (OLDSETUPUSER OR OLDSETUPMACHINE)"
+            Message="An older App Manager is installed. Uninstall it first in Windows Settings &gt; Apps &gt; Installed apps, then run this installer again. Your settings are kept." />
+
+    <!-- An update goes into the folder of the installed version. -->
+    <Property Id="PREVIOUSDIR" Secure="yes">
+      <RegistrySearch Id="PreviousDir" Root="HKCU" Key="Software\AppManager" Name="InstallDir" Type="raw" />
+    </Property>
+    <SetProperty Id="INSTALLFOLDER" Value="[PREVIOUSDIR]" After="AppSearch" Sequence="first"
+                 Condition="PREVIOUSDIR AND NOT INSTALLFOLDER" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="App Manager" />
+      </Directory>
+    </StandardDirectory>
+
+    <Icon Id="AppIcon.ico" SourceFile="$(RepoRoot)\crates\app\app-icon.ico" />
+
+    <!-- Files in a user's folder need a registry value as key path. -->
+    <Component Id="Program" Directory="INSTALLFOLDER" Guid="{FEDE2443-7FB2-43A0-A811-DA1EBA8C43E6}">
+      <File Id="AppExe" Name="app-manager.exe" Source="$(SourceExe)" />
+      <File Id="License" Source="$(RepoRoot)\LICENSE" />
+      <File Id="Readme" Source="$(RepoRoot)\README.md" />
+      <!-- App Manager reads this to know that it updates with the MSI. -->
+      <RegistryValue Root="HKCU" Key="Software\AppManager" Name="InstallDir" Type="string"
+                     Value="[INSTALLFOLDER]" KeyPath="yes" />
+      <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+      <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
+    </Component>
+
+    <Component Id="StartMenu" Directory="ProgramMenuFolder" Guid="{47B273CB-8664-4E08-819F-AE6CCDADB346}">
+      <Shortcut Id="StartMenuShortcut" Name="App Manager" Target="[INSTALLFOLDER]app-manager.exe" WorkingDirectory="INSTALLFOLDER"
+                Description="Keeps installed apps up to date" Icon="AppIcon.ico" />
+      <RegistryValue Root="HKCU" Key="Software\AppManager" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <!-- Our own "Installed apps" entry. An MSI's entry is named after its
+         product code, which is new in every version; App Manager stores an
+         app's GitHub link under that name and would lose its own. -->
+    <Property Id="ARPSYSTEMCOMPONENT" Value="1" />
+    <Component Id="InstalledApps" Directory="INSTALLFOLDER" Guid="{4BCA430A-16FC-4445-8726-B608D2C8AAA5}">
+      <RegistryKey Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\AppManager">
+        <RegistryValue Name="DisplayName" Type="string" Value="App Manager" KeyPath="yes" />
+        <RegistryValue Name="DisplayVersion" Type="string" Value="$(DisplayVersion)" />
+        <RegistryValue Name="Publisher" Type="string" Value="j-loewen" />
+        <RegistryValue Name="DisplayIcon" Type="string" Value="[INSTALLFOLDER]app-manager.exe" />
+        <RegistryValue Name="InstallLocation" Type="string" Value="[INSTALLFOLDER]" />
+        <RegistryValue Name="URLInfoAbout" Type="string" Value="https://github.com/j-loewen/app-manager" />
+        <RegistryValue Name="UninstallString" Type="string" Value="MsiExec.exe /X[ProductCode]" />
+        <RegistryValue Name="QuietUninstallString" Type="string" Value="MsiExec.exe /X[ProductCode] /qn /norestart" />
+        <RegistryValue Name="NoModify" Type="integer" Value="1" />
+        <RegistryValue Name="NoRepair" Type="integer" Value="1" />
+      </RegistryKey>
+    </Component>
+
+    <Feature Id="Main" Title="App Manager">
+      <ComponentRef Id="Program" />
+      <ComponentRef Id="StartMenu" />
+      <ComponentRef Id="InstalledApps" />
+    </Feature>
+
+    <!-- App Manager hides to the tray when asked to close, so a running one
+         is asked to exit before its files are replaced or removed. -->
+    <SetProperty Id="RUNNINGEXE" Value="[PREVIOUSDIR]app-manager.exe" After="AppSearch" Sequence="execute"
+                 Condition="PREVIOUSDIR" />
+    <CustomAction Id="QuitApp" Property="RUNNINGEXE" ExeCommand="--quit" Return="ignore" />
+
+    <!-- After a self-update (RELAUNCH=1) and from the last page. -->
+    <Property Id="RELAUNCH" Secure="yes" />
+    <CustomAction Id="StartApp" FileRef="AppExe" ExeCommand="" Return="asyncNoWait" />
+
+    <!-- "Start with Windows" in the app's settings. An update keeps it. -->
+    <SetProperty Id="WixQuietExecCmdLine" Before="RemoveAutostart" Sequence="execute"
+      Value="&quot;[System64Folder]reg.exe&quot; delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v AppManager /f"
+      Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    <CustomAction Id="RemoveAutostart" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec" Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="QuitApp" Before="InstallValidate" Condition="RUNNINGEXE" />
+      <Custom Action="RemoveAutostart" After="InstallFinalize"
+              Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="StartApp" After="RemoveAutostart" Condition="RELAUNCH=&quot;1&quot; AND NOT REMOVE" />
+    </InstallExecuteSequence>
+
+    <!-- One page with the license notice, then the progress and a last page. -->
+    <WixVariable Id="WixUILicenseRtf" Value="$(RepoRoot)\packaging\windows\license.rtf" />
+    <!-- Drawn from the logo by packaging/icons. -->
+    <WixVariable Id="WixUIDialogBmp" Value="$(RepoRoot)\packaging\windows\installer-dialog.bmp" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(RepoRoot)\packaging\windows\installer-banner.bmp" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Start App Manager" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <UI>
+      <ui:WixUI Id="WixUI_Minimal" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="StartApp"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+    </UI>
+  </Package>
+</Wix>
