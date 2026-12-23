@@ -114,6 +114,9 @@
 
     <!-- One page with the license notice, then the progress and a last page. -->
     <WixVariable Id="WixUILicenseRtf" Value="$(RepoRoot)\packaging\windows\license.rtf" />
+    <!-- Drawn from the logo by packaging/icons. -->
+    <WixVariable Id="WixUIDialogBmp" Value="$(RepoRoot)\packaging\windows\installer-dialog.bmp" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(RepoRoot)\packaging\windows\installer-banner.bmp" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Start App Manager" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
     <UI>

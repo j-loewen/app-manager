@@ -250,7 +250,7 @@ wix extension add -g WixToolset.UI.wixext/5.0.2
 wix extension add -g WixToolset.Util.wixext/5.0.2
 ```
 
-After changing `crates/app/ui/app-icon.svg`, regenerate the exe icon and the notification icon with `cargo run --manifest-path packaging/icons/Cargo.toml`.
+After changing `crates/app/ui/app-icon.svg`, regenerate the exe icon, the notification icon and the installer images with `cargo run --manifest-path packaging/icons/Cargo.toml`.
 
 ## License
 
