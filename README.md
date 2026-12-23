@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/j-loewen/app-manager/main/crates/app/ui/app-icon.svg" alt="" width="96" height="96">
+
 # App Manager
 
 [![CI](https://github.com/j-loewen/app-manager/actions/workflows/ci.yml/badge.svg)](https://github.com/j-loewen/app-manager/actions/workflows/ci.yml)
@@ -5,6 +7,9 @@
 Keeps installed apps up to date from WinGet, Scoop, Chocolatey, cargo, npm, pip and GitHub releases, in Rust with a Slint (Fluent) UI. Windows first; Linux is on hold until Windows is complete.
 
 What is different from other WinGet front ends: when an app is matched to the wrong package (for example a self-built `Magpie` matched to `newdee.Magpie`), **Edit entry** lets you unlink it, link it to a GitHub repo or another WinGet id, Scoop app or Chocolatey package, rename it, and choose how its version is read. The correction is stored by the app's registry identity, so it survives rescans and updates.
+
+> [!NOTE]
+> **App Manager is built with AI.** Almost all of its code, tests and documentation were written by an AI coding assistant ([Claude Code](https://claude.com/claude-code)), directed by a human maintainer. Nothing here has been reviewed or audited by an independent professional, including the parts that download and run installers, some with administrator rights. If that matters to you, read [how App Manager is made](https://github.com/j-loewen/app-manager/blob/main/docs/how-it-is-made.md) before you use it.
 
 ## Run
 

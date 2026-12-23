@@ -2,3 +2,4 @@
 *.png binary
 *.ico binary
 *.iss text eol=crlf
+packaging/icons/logo-original.svg -text
