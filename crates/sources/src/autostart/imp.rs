@@ -643,8 +643,11 @@ pub async fn remove(entry: Entry, log: PathBuf) -> anyhow::Result<()> {
 
 // --- Adding -------------------------------------------------------------
 
+/// Whether two paths are the same file, also when one is written in its
+/// short form (`C:\PROGRA~1`), which shortcuts replace with the long one.
 fn same_path(a: &Path, b: &Path) -> bool {
     a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+        || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 /// The entry that already starts what `new` would.
