@@ -1,5 +1,5 @@
 import { Button, LineEdit, ScrollView, Spinner, TextEdit } from "std-widgets.slint";
-import { Icons, ListEntry, ListsState, Theme } from "globals.slint";
+import { AppState, Icons, ListEntry, ListsState, Theme } from "globals.slint";
 import { Avatar, FormRow, Hint, IconButton, Panel } from "controls.slint";
 
 component Scrim inherits Rectangle {
@@ -26,6 +26,7 @@ component EntryButton inherits HorizontalLayout {
         icon: Icons.download;
         colorize-icon: true;
         primary: true;
+        enabled: !AppState.scanning && !entry.settled;
         clicked => { ListsState.install-one(entry.key); }
     }
     if entry.state == 3: Button {

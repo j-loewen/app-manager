@@ -611,7 +611,7 @@ export component MainWindow inherits Window {
                         app-menu.close();
                     }
                 }
-                if AppState.menu-app.has-update && !AppState.menu-app.busy: MenuRow {
+                if AppState.menu-app.has-update && !AppState.menu-app.busy && !AppState.menu-app.settled && !AppState.scanning: MenuRow {
                     icon: Icons.download;
                     text: "Update to " + AppState.menu-app.available;
                     clicked => {

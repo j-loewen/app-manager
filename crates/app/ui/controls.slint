@@ -16,7 +16,8 @@ export component IconButton inherits Rectangle {
     background: checked ? Theme.selected : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : transparent;
     accessible-role: button;
     accessible-label: tooltip;
-    accessible-action-default => { clicked(); }
+    accessible-enabled: enabled;
+    accessible-action-default => { if (root.enabled) { clicked(); } }
 
     Image {
         source: icon;

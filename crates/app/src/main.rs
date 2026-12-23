@@ -36,6 +36,8 @@ struct Ui {
     busy: HashMap<String, (String, f32)>,
     /// Scan status.
     global: Option<(String, f32)>,
+    /// Apps whose update is installed, until the scan after it confirms it.
+    settled: HashSet<String>,
     model: Rc<VecModel<AppItem>>,
     /// Fingerprints in model order.
     shown: Vec<String>,
@@ -127,6 +129,7 @@ fn to_item(app: &ResolvedApp, busy: Option<&(String, f32)>, icon: Option<&slint:
         error: app.check_error.clone().unwrap_or_default().into(),
         note: app.note.clone().unwrap_or_default().into(),
         busy: busy.is_some(),
+        settled: false,
         status: busy.map(|b| b.0.clone()).unwrap_or_default().into(),
         progress: busy.map(|b| b.1).unwrap_or(-1.0),
         location: location.into(),
@@ -137,7 +140,10 @@ fn to_item(app: &ResolvedApp, busy: Option<&(String, f32)>, icon: Option<&slint:
 
 fn item(u: &Ui, app: &ResolvedApp) -> AppItem {
     let fp = &app.package.fingerprint;
-    to_item(app, u.busy.get(fp), u.icons.get(fp), u.launchers.contains_key(fp))
+    AppItem {
+        settled: u.settled.contains(fp),
+        ..to_item(app, u.busy.get(fp), u.icons.get(fp), u.launchers.contains_key(fp))
+    }
 }
 
 /// "1 app", "3 apps".
@@ -208,6 +214,7 @@ fn refresh_row(fingerprint: &str) {
 
 fn update_status(ui: &MainWindow) {
     let state = ui.global::<AppState>();
+    let scanning = with_ui(|u| u.global.is_some());
     let (busy, text, progress) = with_ui(|u| {
         if let Some((fp, (msg, p))) = u.busy.iter().next() {
             let name = u.apps.iter().find(|a| &a.package.fingerprint == fp).map(|a| a.name.clone()).unwrap_or_default();
@@ -220,6 +227,7 @@ fn update_status(ui: &MainWindow) {
         }
     });
     state.set_busy(busy);
+    state.set_scanning(scanning);
     state.set_status(text.into());
     state.set_status_progress(progress);
 }
@@ -276,8 +284,14 @@ fn handle_event(ui: &MainWindow, event: Event) {
             update_status(ui);
         }
         Event::Done { fingerprint: None } => {
-            with_ui(|u| u.global = None);
+            let settled = with_ui(|u| {
+                u.global = None;
+                std::mem::take(&mut u.settled)
+            });
+            settled.iter().for_each(|fp| refresh_row(fp));
             update_status(ui);
+            explore_ui::refresh(ui);
+            lists_ui::refresh(ui);
         }
         Event::Notice { error, message, link } => show_notice_with(ui, &message, error, link),
         Event::History(entries) => {
@@ -323,7 +337,13 @@ fn handle_event(ui: &MainWindow, event: Event) {
             os.set_summary(ops_summary(&list).into());
             os.set_active(list.iter().any(|o| o.state.is_active()));
             os.set_failed(list.iter().any(|o| o.state == OpState::Failed));
-            with_ui(|u| u.ops = list);
+            let settled = with_ui(|u| {
+                let settled = newly_updated(&u.ops, &list);
+                u.settled.extend(settled.iter().cloned());
+                u.ops = list;
+                settled
+            });
+            settled.iter().for_each(|fp| refresh_row(fp));
             explore_ui::refresh(ui);
             lists_ui::refresh(ui);
         }
@@ -375,6 +395,16 @@ fn op_item(op: &am_sources::ops::Operation) -> OpItem {
         can_retry: matches!(op.state, OpState::Failed | OpState::Cancelled),
         has_log: !op.log.is_empty(),
     }
+}
+
+/// The apps whose update finished between two states of the queue.
+fn newly_updated(old: &[am_sources::ops::Operation], new: &[am_sources::ops::Operation]) -> Vec<String> {
+    let done = |o: &am_sources::ops::Operation| o.state == OpState::Done;
+    new.iter()
+        .filter(|o| o.kind == am_sources::ops::OpKind::Update && done(o))
+        .filter(|o| !old.iter().any(|p| p.id == o.id && done(p)))
+        .map(|o| o.key.clone())
+        .collect()
 }
 
 /// "2 running · 1 waiting · 1 failed"; once nothing runs, "3 done · 1 failed".
@@ -660,6 +690,7 @@ fn main() -> anyhow::Result<()> {
             apps: Vec::new(),
             busy: HashMap::new(),
             global: None,
+            settled: HashSet::new(),
             model,
             shown: Vec::new(),
             notice_timer: slint::Timer::default(),
@@ -1532,6 +1563,27 @@ mod tests {
         ops.start(c);
         ops.finish(c, Ok(String::new()));
         assert_eq!(ops_summary(&ops.snapshot()), "1 done · 1 failed · 1 cancelled");
+    }
+
+    #[test]
+    fn finished_updates_are_noticed_once() {
+        use am_sources::ops::{OpKind, Ops, Retry};
+        let ops = Ops::default();
+        let queue = |fp: &str, kind| {
+            let id = ops.queue(fp, fp, kind, Retry::Update { fingerprint: fp.into() });
+            ops.start(id);
+            id
+        };
+        let (a, b, c) = (queue("a", OpKind::Update), queue("b", OpKind::Update), queue("c", OpKind::Install));
+        let running = ops.snapshot();
+        assert!(newly_updated(&[], &running).is_empty());
+        ops.finish(a, Ok(String::new()));
+        ops.finish(b, Err(&anyhow::anyhow!("boom")));
+        ops.finish(c, Ok(String::new()));
+        let finished = ops.snapshot();
+        // A failed update can be tried again right away.
+        assert_eq!(newly_updated(&running, &finished), ["a"]);
+        assert!(newly_updated(&finished, &finished).is_empty());
     }
 
     #[test]

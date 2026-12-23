@@ -103,7 +103,7 @@ pub fn refresh(ui: &MainWindow) {
                 .flat_map(|r| &r.repos)
                 .map(|repo| {
                     let key = format!("github:{}", repo.repo);
-                    let (state, _) = state_of(&u.apps, &u.ops, &key);
+                    let (state, fp) = state_of(&u.apps, &u.ops, &key);
                     let mut meta: Vec<&str> = Vec::new();
                     for part in [&repo.language, &repo.release, &repo.released] {
                         if !part.is_empty() {
@@ -115,6 +115,7 @@ pub fn refresh(ui: &MainWindow) {
                         stars: stars_text(repo.stars).into(),
                         meta: meta.join(" · ").into(),
                         state,
+                        settled: fp.is_some_and(|fp| u.settled.contains(&fp)),
                         url: repo.url.as_str().into(),
                         ..entry(key, &repo.name, &repo.owner, p.avatars.get(&repo.owner.to_lowercase()).cloned())
                     }
@@ -126,8 +127,14 @@ pub fn refresh(ui: &MainWindow) {
                 .map(|hit| {
                     let key = format!("winget:{}", hit.id);
                     let (state, fp) = state_of(&u.apps, &u.ops, &key);
+                    let settled = fp.as_ref().is_some_and(|fp| u.settled.contains(fp));
                     let icon = fp.and_then(|fp| u.icons.get(&fp).cloned());
-                    ExploreItem { meta: hit.version.as_str().into(), state, ..entry(key, &hit.name, &hit.id, icon) }
+                    ExploreItem {
+                        meta: hit.version.as_str().into(),
+                        state,
+                        settled,
+                        ..entry(key, &hit.name, &hit.id, icon)
+                    }
                 })
                 .collect();
             (github, winget)
