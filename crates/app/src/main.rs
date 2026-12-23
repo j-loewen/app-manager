@@ -1,6 +1,7 @@
 // No console window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod autostart_ui;
 mod desktop;
 mod edit;
 mod explore_ui;
@@ -256,6 +257,7 @@ fn handle_event(ui: &MainWindow, event: Event) {
         Event::Apps(apps) => {
             with_ui(|u| u.apps = apps);
             rebuild(ui);
+            autostart_ui::apps_known(ui);
             explore_ui::refresh(ui);
             lists_ui::refresh(ui);
         }
@@ -757,6 +759,7 @@ fn main() -> anyhow::Result<()> {
     explore_ui::wire(&ui, &engine, &rt);
     explore_ui::set_github(&ui, &engine.settings());
     lists_ui::wire(&ui, &engine, &rt);
+    autostart_ui::wire(&ui, &engine, &rt);
     fixes_ui::wire(&ui, &engine, &rt);
     wire_desktop(&ui, &engine, &rt, instance.as_mut());
     updater::init(&ui, &engine, &rt, background);
@@ -915,13 +918,14 @@ fn wire_desktop(
         slint::CloseRequestResponse::HideWindow
     });
 
-    let weak = ui.as_weak();
+    let (eng, weak) = (engine.clone(), ui.as_weak());
     ui.global::<SettingsState>().on_autostart_toggled(move |on| {
         let Some(ui) = weak.upgrade() else { return };
         if let Err(e) = desktop::set_autostart(on) {
             ui.global::<SettingsState>().set_autostart(desktop::autostart_enabled());
             show_notice(&ui, &format!("Could not change the start with Windows setting: {e:#}"), true);
         }
+        autostart_ui::own_entry_changed(&ui, &eng);
     });
 }
 
@@ -943,6 +947,7 @@ fn wire_app_state(ui: &MainWindow, engine: &Arc<Engine>, rt: &tokio::runtime::Ha
             eng.save_settings(new);
         }
         rebuild(&ui);
+        autostart_ui::refresh(&ui);
     });
 
     let (eng, h) = (engine.clone(), rt.clone());

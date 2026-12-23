@@ -27,7 +27,7 @@ mod windows_impl {
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
     use windows_sys::Win32::UI::WindowsAndMessaging as wm;
 
-    const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    /// App Manager's name in the user's `Run` key.
     const RUN_VALUE: &str = "AppManager";
     /// The AppUserModelID of our toasts.
     const AUMID: &str = "j-loewen.AppManager";
@@ -91,27 +91,15 @@ mod windows_impl {
         }
     }
 
-    fn run_key() -> std::io::Result<winreg::RegKey> {
-        winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
-            .open_subkey_with_flags(RUN_KEY, winreg::enums::KEY_READ | winreg::enums::KEY_WRITE)
-    }
-
+    /// Whether App Manager starts with Windows: not when Task Manager (or the
+    /// Autostart page) switched its entry off.
     pub fn autostart_enabled() -> bool {
-        run_key().is_ok_and(|k| k.get_value::<String, _>(RUN_VALUE).is_ok())
+        am_sources::autostart::run_value_enabled(RUN_VALUE)
     }
 
     pub fn set_autostart(on: bool) -> anyhow::Result<()> {
-        let key = run_key()?;
-        if on {
-            let exe = std::env::current_exe()?;
-            key.set_value(RUN_VALUE, &format!("\"{}\" --background", exe.display()))?;
-        } else {
-            match key.delete_value(RUN_VALUE) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-                _ => {}
-            }
-        }
-        Ok(())
+        let command = if on { Some(format!("\"{}\" --background", std::env::current_exe()?.display())) } else { None };
+        am_sources::autostart::set_run_value(RUN_VALUE, command.as_deref())
     }
 
     /// The id toasts are sent with, registered with a name and icon so Windows

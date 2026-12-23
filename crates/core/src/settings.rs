@@ -138,6 +138,8 @@ pub struct Settings {
     /// Chocolatey: offer pre-release versions (`--pre`).
     pub chocolatey_prereleases: bool,
     pub github_defaults: GithubDefaults,
+    /// The Autostart page shows what is part of Windows too.
+    pub autostart_show_system: bool,
 }
 
 impl Default for Settings {
@@ -170,6 +172,7 @@ impl Default for Settings {
             scoop_update_buckets: true,
             chocolatey_prereleases: false,
             github_defaults: GithubDefaults::default(),
+            autostart_show_system: false,
         }
     }
 }

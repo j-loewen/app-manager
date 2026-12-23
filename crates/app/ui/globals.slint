@@ -80,6 +80,9 @@ export global Icons {
     out property <image> log: @image-url("icons/log.svg");
     out property <image> clock: @image-url("icons/clock.svg");
     out property <image> play: @image-url("icons/play.svg");
+    out property <image> power: @image-url("icons/power.svg");
+    out property <image> info: @image-url("icons/info.svg");
+    out property <image> copy: @image-url("icons/copy.svg");
 }
 
 /// Colours derived from the Fluent palette so light and dark both work.
@@ -495,4 +498,65 @@ export global RunningState {
     callback update-anyway();
     callback skip-running();
     callback cancel();
+}
+
+/// One thing that starts with Windows.
+export struct AutostartItem {
+    id: string,
+    name: string,
+    detail: string,
+    /// The command line; empty for Store apps.
+    command: string,
+    place: string,
+    initial: string,
+    tint: color,
+    icon: image,
+    has-icon: bool,
+    enabled: bool,
+    busy: bool,
+    can-switch: bool,
+    can-remove: bool,
+    can-locate: bool,
+    /// Part of Windows.
+    system: bool,
+    missing: bool,
+}
+
+/// An installed app in the Add dialog.
+export struct AutostartApp {
+    id: string,
+    name: string,
+    initial: string,
+    tint: color,
+    icon: image,
+    has-icon: bool,
+}
+
+export global AutostartState {
+    in property <[AutostartItem]> items;
+    /// Entries that are switched on.
+    in property <int> count: -1;
+    in property <bool> loading;
+    in-out property <bool> show-system;
+    in-out property <AutostartItem> menu-item;
+    in-out property <bool> add-open;
+    in-out property <string> add-search;
+    in-out property <string> add-args;
+    in property <[AutostartApp]> add-apps;
+    /// The chosen app; empty for a chosen file.
+    in property <string> add-id;
+    in property <string> add-name;
+    in property <bool> add-no-args;
+    in property <bool> add-busy;
+    in property <string> add-error;
+    callback rescan();
+    callback show-system-changed();
+    callback switch(id: string, on: bool);
+    callback remove(id: string);
+    callback locate(id: string);
+    callback open-add();
+    callback add-search-changed();
+    callback add-pick(id: string);
+    callback add-browse();
+    callback add();
 }

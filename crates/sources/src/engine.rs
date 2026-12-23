@@ -1217,6 +1217,26 @@ impl Engine {
         failed.push((app.name.clone(), message.to_string(), op));
     }
 
+    /// Adds something that is not an operation on an installed app (autostart
+    /// changes) to the history. Without an error, the history shows `detail`.
+    pub fn record(&self, key: &str, app: &str, action: &str, detail: &str, error: Option<&anyhow::Error>) {
+        let entry = HistoryEntry {
+            id: 0,
+            time: now(),
+            fingerprint: format!("autostart:{key}"),
+            app: app.into(),
+            action: action.into(),
+            from_version: String::new(),
+            to_version: String::new(),
+            success: error.is_none(),
+            message: error.map_or_else(|| detail.to_string(), |e| format!("{e:#}")),
+        };
+        if let Err(e) = self.db().add_history(&entry) {
+            tracing::warn!("could not write history: {e:#}");
+        }
+        self.emit_history();
+    }
+
     fn add_history(&self, app: &ResolvedApp, action: &str, to: &str, success: bool, message: &str) {
         let entry = HistoryEntry {
             id: 0,
